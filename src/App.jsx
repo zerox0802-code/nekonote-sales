@@ -397,7 +397,7 @@ export default function App(){
     <div style={S.body}>
       {loading?<div style={S.empty}>読み込み中…</div>:<>
         {tab==="cleaning"&&<CleaningTab month={month} props={props} staffList={staffList} cleanData={cleanData} saveClean={saveClean} monthCntData={monthCntData} saveMonthCnt={saveMonthCnt} carryOver={carryOver}/>}
-        {tab==="stay"&&<StayTab month={month} stayProps={stayProps} staffList={staffList} stayClean={stayClean} saveStayClean={saveStayClean} stayExtra={stayExtra} saveStayExtra={saveStayExtra}/>}
+        {tab==="stay"&&<StayTab jobs={jobs} month={month} stayProps={stayProps} staffList={staffList} stayClean={stayClean} saveStayClean={saveStayClean} stayExtra={stayExtra} saveStayExtra={saveStayExtra}/>}
         {tab==="proplist"&&<PropertyListTab props={props} stayProps={stayProps}/>}
         {tab==="cases"&&<CasesTab month={month} cases={cases} staffList={staffList} saveCases={saveCases} showToast={showToast} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cleanData={cleanData} monthCntData={monthCntData}/>}
         {tab==="jobs"&&<JobsTab jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar}/>}
@@ -415,7 +415,7 @@ export default function App(){
 // ══════════════════════════════════════════
 // 🏨 宿泊清掃タブ
 // ══════════════════════════════════════════
-function StayTab({month,stayProps,staffList,stayClean,saveStayClean,stayExtra,saveStayExtra}){
+function StayTab({month,stayProps,staffList,stayClean,saveStayClean,stayExtra,saveStayExtra,jobs}){
   const names=stNames(staffList);
   const [memoPopup,setMemoPopup]=useState(null);
 
@@ -446,6 +446,22 @@ function StayTab({month,stayProps,staffList,stayClean,saveStayClean,stayExtra,sa
   const grand=names.reduce((s,st)=>s+stTotal(st),0);
   const hasMemo=p=>p.address||p.note;
 
+  // ⚠ 宿泊案件の「完了」件数と、このタブの回数が合わない物件（担当ごとに比較）
+  const mismatches=useMemo(()=>{
+    const m={};
+    (stayProps||[]).forEach(p=>{
+      const diffs=[];
+      names.forEach(st=>{
+        const jc=(jobs||[]).filter(j=>j.jobType==="stay"&&j.status==="完了"&&Number(j.stayPropId)===p.id&&j.staff===st&&(j.workDate||j.completedAt||"").slice(0,7)===month).length;
+        const cnt=getC(p.id,st);
+        if(jc!==cnt)diffs.push({st,jc,cnt});
+      });
+      if(diffs.length)m[p.id]=diffs;
+    });
+    return m;
+  },[stayProps,jobs,month,stayClean,staffList]);
+  const mismatchCount=Object.keys(mismatches).length;
+
   if(!stayProps||stayProps.length===0){
     return <div style={{animation:"fadeUp .3s ease"}}>
       <div style={S.empty}>
@@ -457,6 +473,10 @@ function StayTab({month,stayProps,staffList,stayClean,saveStayClean,stayExtra,sa
   }
 
   return <div style={{animation:"fadeUp .3s ease"}}>
+    {mismatchCount>0&&<div style={{background:"#fff7ed",border:"1.5px solid #fdba74",borderRadius:12,padding:"10px 14px",marginBottom:12}}>
+      <div style={{fontSize:13,fontWeight:700,color:"#9a3412"}}>⚠ 回数と完了案件が合わない物件が {mismatchCount}件 あります</div>
+      <div style={{fontSize:11,color:"#c2410c",marginTop:2}}>物件名の下に、担当ごとの「回数／完了案件」の違いを出しています。このタブで回数を手入力した分は、案件がないので出ますが、問題ありません。</div>
+    </div>}
     <div style={S.staffBar}>
       {names.map(st=><div key={st} style={S.staffCell}><div style={S.staffLabel}>{st}</div><div style={S.staffAmt}>{yen(stTotal(st))}</div></div>)}
       <div style={{...S.staffCell,background:"#1e6091",border:"none"}}><div style={{...S.staffLabel,color:"rgba(255,255,255,0.7)"}}>合計</div><div style={{...S.staffAmt,color:"#fff"}}>{yen(grand)}</div></div>
@@ -483,6 +503,7 @@ function StayTab({month,stayProps,staffList,stayClean,saveStayClean,stayExtra,sa
               {hasMemo(p)&&<button onClick={()=>setMemoPopup(p)} style={{background:"none",border:"none",cursor:"pointer",fontSize:13,padding:"0 2px",lineHeight:1,color:"#1e6091",flexShrink:0}}>📍</button>}
             </div>
             {p.type&&<div style={{fontSize:9,color:"#aaa",marginTop:1}}>{p.type==="minpaku"?"民泊":"マンスリー"}</div>}
+            {mismatches[p.id]&&<div style={{fontSize:9,color:"#c2410c",marginTop:2,lineHeight:1.4,fontWeight:700}}>⚠ {mismatches[p.id].map(d=>`${d.st}：回数${d.cnt}／完了案件${d.jc}`).join("、")}</div>}
           </td>
           <td style={{color:"#1e6091",fontWeight:600}}>{yen(p.unitPrice||0)}</td>
           {names.map(st=><td key={st}><NumInput value={getC(p.id,st)} onCommit={num=>setC(p.id,st,num)} min={0} style={{width:44,textAlign:"center",padding:"4px 2px"}}/></td>)}
