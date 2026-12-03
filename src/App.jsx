@@ -2295,6 +2295,7 @@ const PRICE_DATA = {
 };
 
 const makeWorker=()=>({id:Date.now()+Math.random(),name:"",hours:""});
+const makeFree=()=>({id:Date.now()+Math.random(),label:"",amount:0});
 function EstimateTab({jobs,saveJobs,staffList,setTab,showToast,consumptionTax=10}){
   const names = stNames(staffList);
   const [category,setCategory]=useState("house");
@@ -2305,6 +2306,7 @@ function EstimateTab({jobs,saveJobs,staffList,setTab,showToast,consumptionTax=10
   const [staff,setStaff]=useState(names[0]||"");
   const [workDate,setWorkDate]=useState("");
   const [workers,setWorkers]=useState(()=>[makeWorker()]);
+  const [freeItems,setFreeItems]=useState(()=>[makeFree()]);
 
   const cat = PRICE_DATA[category];
   const workerAmt=w=>Math.round((Number(w.hours)||0)*(cat.rate||0));
@@ -2313,9 +2315,13 @@ function EstimateTab({jobs,saveJobs,staffList,setTab,showToast,consumptionTax=10
   const stepWorker=(id,d)=>setWorkers(prev=>prev.map(w=>w.id===id?{...w,hours:String(Math.max(0,(Number(w.hours)||0)+d))}:w));
   const addWorker=()=>setWorkers(prev=>[...prev,makeWorker()]);
   const delWorker=id=>setWorkers(prev=>prev.length>1?prev.filter(w=>w.id!==id):prev);
+  const updFree=(id,patch)=>setFreeItems(prev=>prev.map(f=>f.id===id?{...f,...patch}:f));
+  const addFree=()=>setFreeItems(prev=>[...prev,makeFree()]);
+  const delFree=id=>setFreeItems(prev=>prev.length>1?prev.filter(f=>f.id!==id):prev);
+  const freeTotal=freeItems.reduce((sum,f)=>sum+(Number(f.amount)||0),0);
   const workersTotal=cat.workers?workers.reduce((sum,w)=>sum+workerAmt(w),0):0;
   const totalHours=cat.workers?workers.reduce((sum,w)=>sum+(Number(w.hours)||0),0):0;
-  const resetForm=()=>{setSelectedItem(null);setOptionCounts({});setMemo("");setWorkers([makeWorker()]);};
+  const resetForm=()=>{setSelectedItem(null);setOptionCounts({});setMemo("");setWorkers([makeWorker()]);setFreeItems([makeFree()]);};
   const changeCategory=(k)=>{setCategory(k);resetForm();};
 
   const basePrice = selectedItem?.price||0;
@@ -2324,9 +2330,33 @@ function EstimateTab({jobs,saveJobs,staffList,setTab,showToast,consumptionTax=10
     if(!opt||!cnt)return sum;
     return sum+(opt.perUnit?opt.price*cnt:opt.price);
   },0);
-  const grandTotal = basePrice+optTotal+workersTotal; // 税込
+  const grandTotal = basePrice+optTotal+workersTotal+freeTotal; // 税込
   const totalExTax = Math.round(grandTotal/(1+consumptionTax/100)); // 税抜（逆算）
   const taxPart = grandTotal-totalExTax;
+
+  // 📋 コピー（clipboardが使えない環境でもコピーできるようにする）
+  const copyText=async(text,msg)=>{
+    try{await navigator.clipboard.writeText(text);}
+    catch{
+      const ta=document.createElement("textarea");ta.value=text;ta.style.position="fixed";ta.style.opacity="0";
+      document.body.appendChild(ta);ta.select();try{document.execCommand("copy");}catch{}document.body.removeChild(ta);
+    }
+    showToast(msg||"📋 コピーしました");
+  };
+  const copyBtn={padding:"6px 10px",background:"#fff",border:"1.5px solid #86efac",borderRadius:8,fontSize:11,cursor:"pointer",color:"#166534",fontWeight:700};
+  const detailLines=()=>{
+    const out=[];
+    if(selectedItem)out.push(`${selectedItem.label}：${yen(selectedItem.price||0)}`);
+    if(cat.workers)workers.forEach((w,i)=>{if(Number(w.hours)>0)out.push(`${workerLabel(w,i)}：${Number(w.hours)}時間 ${yen(workerAmt(w))}`);});
+    cat.options.forEach(o=>{
+      const cnt=optionCounts[o.key]||0;
+      if(!cnt)return;
+      out.push(`${o.label}${o.perUnit?` ×${cnt}${o.unitLabel==="kg"?"kg":""}`:""}：${yen(o.perUnit?o.price*cnt:o.price)}`);
+    });
+    freeItems.forEach(f=>{if(Number(f.amount))out.push(`${f.label||"その他"}：${yen(f.amount)}`);});
+    return out;
+  };
+  const fullText=()=>[`【見積】${cat.label.replace(/^\S+\s*/,"")}`,...detailLines(),`合計（税込）：${yen(grandTotal)}`,`税抜：${yen(totalExTax)}／消費税（${consumptionTax}%）：${yen(taxPart)}`].join("\n");
 
   const setOptCount=(key,delta)=>{
     setOptionCounts(prev=>{
@@ -2352,6 +2382,7 @@ function EstimateTab({jobs,saveJobs,staffList,setTab,showToast,consumptionTax=10
       if(!cnt)return;
       lines.push(`  ${o.label}${o.perUnit?` ×${cnt}${o.unitLabel==="kg"?"kg":""}`:""}：${yen(o.perUnit?o.price*cnt:o.price)}`);
     });
+    freeItems.forEach(f=>{if(Number(f.amount))lines.push(`  ${f.label||"その他"}：${yen(f.amount)}`);});
     lines.push(`  合計（税込）：${yen(grandTotal)}／税抜：${yen(totalExTax)}`);
     if(memo)lines.push(`  メモ：${memo}`);
     const nj={
@@ -2444,6 +2475,18 @@ function EstimateTab({jobs,saveJobs,staffList,setTab,showToast,consumptionTax=10
       </div>
     </div>}
 
+    <div style={{...S.card,marginBottom:12}}>
+      <div style={S.sTitle}>自由入力（その他の項目）</div>
+      <p style={{fontSize:11,color:"#aaa",marginTop:-6,marginBottom:8}}>項目名と金額（税込）を自由に入れられます。値引きは「＋」を押して「−」に切り替えてください。</p>
+      {freeItems.map(f=><div key={f.id} style={{display:"flex",gap:6,alignItems:"center",marginBottom:8}}>
+        <input type="text" value={f.label} onChange={e=>updFree(f.id,{label:e.target.value})} placeholder="項目名（例：特殊清掃）" style={{flex:1,minWidth:0}}/>
+        <button onClick={()=>updFree(f.id,{amount:-(Number(f.amount)||0)})} style={{...S.cancelBtn,padding:"6px 10px",fontSize:14,color:Number(f.amount)<0?"#c0392b":"#2d6a4f",fontWeight:700}}>{Number(f.amount)<0?"−":"＋"}</button>
+        <NumInput value={Math.abs(Number(f.amount)||0)} onCommit={v=>updFree(f.id,{amount:Number(f.amount)<0?-v:v})} min={0} style={{width:90,textAlign:"center"}}/>
+        {freeItems.length>1&&<button onClick={()=>delFree(f.id)} style={{...S.iconBtn,color:"#ccc",fontSize:16}}>✕</button>}
+      </div>)}
+      <button style={S.cancelBtn} onClick={addFree}>＋ 項目を追加</button>
+    </div>
+
     <div style={{...S.card,marginBottom:12,background:"linear-gradient(135deg,#f0fdf4,#dcfce7)"}}>
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
         <span style={{fontWeight:700,fontSize:15,color:"#166534"}}>見積合計（税込）</span>
@@ -2451,9 +2494,15 @@ function EstimateTab({jobs,saveJobs,staffList,setTab,showToast,consumptionTax=10
       </div>
       <div style={{display:"flex",justifyContent:"space-between",marginTop:6,fontSize:12,color:"#166534"}}><span>税抜金額</span><b>{yen(totalExTax)}</b></div>
       <div style={{display:"flex",justifyContent:"space-between",marginTop:2,fontSize:12,color:"#166534"}}><span>消費税（{consumptionTax}%）</span><b>{yen(taxPart)}</b></div>
+      <div style={{display:"flex",gap:6,marginTop:10,flexWrap:"wrap"}}>
+        <button onClick={()=>copyText(`${grandTotal.toLocaleString()}円`,"📋 税込金額をコピーしました")} style={copyBtn}>📋 税込をコピー</button>
+        <button onClick={()=>copyText(`${totalExTax.toLocaleString()}円`,"📋 税抜金額をコピーしました")} style={copyBtn}>📋 税抜をコピー</button>
+        <button onClick={()=>copyText(fullText(),"📋 内訳つきでコピーしました")} style={copyBtn}>📋 内訳つきコピー</button>
+      </div>
       {grandTotal>0&&<div style={{marginTop:8,fontSize:11,color:"#4ade80"}}>
         {selectedItem&&<div>{selectedItem.label}：{yen(selectedItem.price||0)}</div>}
         {cat.workers&&workers.map((w,i)=>Number(w.hours)>0&&<div key={w.id}>{workerLabel(w,i)}：{Number(w.hours)}時間 {yen(workerAmt(w))}</div>)}
+        {freeItems.filter(f=>Number(f.amount)).map(f=><div key={f.id}>{f.label||"その他"}：{yen(f.amount)}</div>)}
         {cat.options.filter(o=>optionCounts[o.key]>0).map(o=>(
           <div key={o.key}>{o.label}{o.perUnit?` ×${optionCounts[o.key]}${o.unitLabel==="kg"?"kg":""}`:""}：{yen(o.perUnit?o.price*(optionCounts[o.key]||0):o.price)}</div>
         ))}
