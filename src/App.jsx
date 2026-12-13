@@ -108,6 +108,9 @@ const STATUS_COLOR = {
 const WEEKDAYS=["日","月","火","水","木","金","土"];
 const toStaffObj=s=>typeof s==="string"?{name:s,taxTarget:true}:s;
 const stNames=list=>list.map(s=>toStaffObj(s).name);
+// 作業員を選ぶ画面（プルダウン）の並び順：ねこのて → 公文 → 広田 → その他（集計の列の順番には影響しない）
+const STAFF_SELECT_ORDER=["ねこのて","公文","広田"];
+const stSelectNames=list=>{const n=stNames(list);return [...STAFF_SELECT_ORDER.filter(x=>n.includes(x)),...n.filter(x=>!STAFF_SELECT_ORDER.includes(x))];};
 const isTaxTarget=s=>toStaffObj(s).taxTarget!==false;
 const yen=n=>"¥"+Math.round(Number(n)||0).toLocaleString();
 const toDay=()=>new Date().toISOString().slice(0,10);
@@ -646,7 +649,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
   const [showForm,setShowForm]=useState(false);
   const [editJob,setEditJob]=useState(null);
   const [listMonth,setListMonth]=useState(toMonth());
-  const names=stNames(staffList);
+  const names=stSelectNames(staffList);
   const blank=()=>({client:"",customerId:"",content:"",status:"見積済",workDate:"",startTime:"",endTime:"",staff:names[0]||"",address:"",phone:"",payment:"振込",amount:"",memo:"",jobType:"normal",stayPropId:""});
   const [form,setForm]=useState(blank());
   const calMonth=listMonth||toMonth();
@@ -1285,7 +1288,8 @@ function CleaningTab({month,props,staffList,cleanData,saveClean,monthCntData,sav
 
 function CasesTab({month,cases,staffList,saveCases,showToast,customers,dailyProps,stayProps,stayClean,stayExtra,cleanData,monthCntData}){
   const names=stNames(staffList);
-  const blank=()=>({date:toDay(),name:"",customerId:"",customerName:"",staff:names[0]||"",payment:"現金",amount:""});
+  const selNames=stSelectNames(staffList);
+  const blank=()=>({date:toDay(),name:"",customerId:"",customerName:"",staff:selNames[0]||"",payment:"現金",amount:""});
   const [form,setForm]=useState(blank());const [editId,setEditId]=useState(null);
   const filtered=useMemo(()=>(cases||[]).filter(c=>c.date.startsWith(month)).sort((a,b)=>b.date.localeCompare(a.date)),[cases,month]);
   const total=filtered.reduce((s,c)=>s+c.amount,0);
@@ -1462,7 +1466,7 @@ function CasesTab({month,cases,staffList,saveCases,showToast,customers,dailyProp
       <div style={S.formTitle}>{editId?"✏️ 編集":"➕ 案件売上を追加"}</div>
       <div style={{display:"flex",gap:16,marginBottom:10}}>
         <div style={{flex:1,minWidth:0}}><FR label="日付"><input type="date" value={form.date} onChange={e=>setForm({...form,date:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}/></FR></div>
-        <div style={{flex:1,minWidth:0}}><FR label="担当"><select value={form.staff} onChange={e=>setForm({...form,staff:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}>{names.map(n=><option key={n}>{n}</option>)}</select></FR></div>
+        <div style={{flex:1,minWidth:0}}><FR label="担当"><select value={form.staff} onChange={e=>setForm({...form,staff:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}>{selNames.map(n=><option key={n}>{n}</option>)}</select></FR></div>
       </div>
       <FR label="案件名"><input type="text" value={form.name} onChange={e=>setForm({...form,name:e.target.value})} placeholder="林田様 カーテン設置"/></FR>
       <FR label="顧客（任意・集計に反映）">
@@ -2408,7 +2412,7 @@ const PRICE_DATA = {
 const makeWorker=()=>({id:Date.now()+Math.random(),name:"",hours:""});
 const makeFree=()=>({id:Date.now()+Math.random(),label:"",amount:0});
 function EstimateTab({jobs,saveJobs,staffList,setTab,showToast,consumptionTax=10}){
-  const names = stNames(staffList);
+  const names = stSelectNames(staffList);
   const [category,setCategory]=useState("house");
   const [selectedItem,setSelectedItem]=useState(null);
   const [optionCounts,setOptionCounts]=useState({});
