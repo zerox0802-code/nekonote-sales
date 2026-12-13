@@ -1593,8 +1593,25 @@ function ClosingTab({month,props,staffList,cleanData,monthCntData,stayProps,stay
 }
 
 // ══════════════════════════════════════════
-// 🧾 請求書タブ
+// 🧾 請求書タブ（宛名ごとに保存・修正が1か所だけで済む版）
+// ・保存済みは宛名ごとにまとめて表示。開いて直した箇所だけ上書き保存できる
+// ・税対象外の行（駐車場代など）／調整金の自動計算／請求書番号の自動採番
+// ・猫のロゴ印（public/stamp.png があれば表示）／案件の複数選択／請求状況の管理
 // ══════════════════════════════════════════
+const INV_STAMP_URL = "/stamp.png";
+const INV_STATUSES = ["未請求","請求済","入金済"];
+const INV_STATUS_STYLE = {
+  "未請求":{bg:"#fef9c3",color:"#854d0e",border:"#fde047"},
+  "請求済":{bg:"#dbeafe",color:"#1e40af",border:"#93c5fd"},
+  "入金済":{bg:"#dcfce7",color:"#166534",border:"#86efac"},
+};
+const invEndOfNextMonth=d=>{
+  const [y,m]=d.split("-").map(Number);
+  const e=new Date(y,m+1,0);
+  return `${e.getFullYear()}-${String(e.getMonth()+1).padStart(2,"0")}-${String(e.getDate()).padStart(2,"0")}`;
+};
+const invNewLine=(o={})=>({id:Date.now()+Math.random(),desc:"",qty:1,unit:"式",unitPrice:0,nonTax:false,jobId:null,...o});
+
 function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,saveInvoices,showToast,consumptionTax=10}){
   const ic=invoiceCfg||DEFAULT_INVOICE_CFG;
   const [currentId,setCurrentId]=useState(null);
@@ -1603,150 +1620,198 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
   const [subject,setSubject]=useState("");
   const [honorific,setHonorific]=useState("御中");
   const [issueDate,setIssueDate]=useState(toDay());
-  const [dueDate,setDueDate]=useState("");
+  const [dueDate,setDueDate]=useState(invEndOfNextMonth(toDay()));
+  const [dueAuto,setDueAuto]=useState(true);
+  const [invoiceNo,setInvoiceNo]=useState("");
+  const [noAuto,setNoAuto]=useState(true);
   const [note,setNote]=useState("");
-  const [lines,setLines]=useState([{id:Date.now(),desc:"",qty:1,unit:"式",unitPrice:0}]);
+  const [status,setStatus]=useState("未請求");
+  const [lines,setLines]=useState([invNewLine()]);
+  const [taxRate,setTaxRate]=useState(consumptionTax);
   const [showPicker,setShowPicker]=useState(false);
   const [pickerTab,setPickerTab]=useState("jobs");
+  const [pickSel,setPickSel]=useState([]);
   const [showList,setShowList]=useState(false);
-  const [taxRate,setTaxRate]=useState(consumptionTax);
-  const [invoiceNo,setInvoiceNo]=useState("INV-"+toDay().replace(/-/g,""));
+  const [listFilter,setListFilter]=useState("全て");
+  const [listQuery,setListQuery]=useState("");
+  const [openGroups,setOpenGroups]=useState({});
 
-  const addLine=()=>setLines([...lines,{id:Date.now(),desc:"",qty:1,unit:"式",unitPrice:0}]);
-  const updLine=(id,k,v)=>setLines(lines.map(l=>l.id===id?{...l,[k]:v}:l));
-  const delLine=id=>{if(lines.length<=1)return;setLines(lines.filter(l=>l.id!==id));};
-  const moveLine=(id,dir)=>{
-    setLines(prev=>{
-      const i=prev.findIndex(l=>l.id===id);
-      const j=i+dir;
-      if(i<0||j<0||j>=prev.length)return prev;
-      const next=[...prev];
-      [next[i],next[j]]=[next[j],next[i]];
-      return next;
-    });
-  };
+  // 請求書番号の自動採番：発行日-連番（同じ日に保存済みの数+1）
+  const autoNo=useMemo(()=>{
+    const prefix=issueDate.replace(/-/g,"");
+    const used=(invoices||[]).filter(v=>v.id!==currentId&&(v.invoiceNo||"").startsWith(prefix+"-")).length;
+    return `${prefix}-${used+1}`;
+  },[issueDate,invoices,currentId]);
+  useEffect(()=>{if(noAuto)setInvoiceNo(autoNo);},[autoNo,noAuto]);
+  useEffect(()=>{if(dueAuto)setDueDate(invEndOfNextMonth(issueDate));},[issueDate,dueAuto]);
+
+  const updLine=(id,patch)=>setLines(prev=>prev.map(l=>l.id===id?{...l,...patch}:l));
+  const delLine=id=>setLines(prev=>prev.length<=1?prev:prev.filter(l=>l.id!==id));
+  const moveLine=(id,dir)=>setLines(prev=>{
+    const i=prev.findIndex(l=>l.id===id),j=i+dir;
+    if(i<0||j<0||j>=prev.length)return prev;
+    const next=[...prev];[next[i],next[j]]=[next[j],next[i]];return next;
+  });
+  const isBlank=arr=>arr.length===1&&!arr[0].desc&&!arr[0].unitPrice;
+  const appendLines=add=>setLines(prev=>isBlank(prev)?add:[...prev,...add]);
 
   const selectCustomer=name=>{
     const c=(customers||[]).find(c=>c.name===name);
     setClient(name);
-    if(c?.address)setClientAddress(c.address);
+    if(c){
+      if(c.address)setClientAddress(c.address);
+      setHonorific((c.type||"個人")==="法人"?"御中":"様");
+    }
   };
 
-  const pickableJobs=useMemo(()=>{
-    return (jobs||[]).filter(j=>j.jobType!=="stay"&&j.amount>0)
-      .sort((a,b)=>(b.workDate||"").localeCompare(a.workDate||""));
-  },[jobs]);
+  // この宛名で保存済みの請求書（編集中のものは除く）
+  const sameClientInvoices=useMemo(()=>{
+    if(!client)return [];
+    return (invoices||[]).filter(v=>v.client===client&&v.id!==currentId).sort((a,b)=>(b.savedAt||0)-(a.savedAt||0));
+  },[invoices,client,currentId]);
 
-  const addFromJob=(job)=>{
-    setLines(prev=>{
-      const blank=prev.length===1&&!prev[0].desc&&!prev[0].unitPrice;
-      const newLine={id:Date.now()+Math.random(),desc:job.content||"",qty:1,unit:"式",unitPrice:Number(job.amount)||0};
-      return blank?[newLine]:[...prev,newLine];
+  // ── 計算（入力額はすべて税込。「税対象外」の行は税をかけない）──
+  const calc=useMemo(()=>{
+    const r=(Number(taxRate)||0)/100;
+    const rows=lines.filter(l=>l.desc||l.unitPrice).map(l=>{
+      const gross=(Number(l.qty)||0)*(Number(l.unitPrice)||0);
+      const ex=l.nonTax?gross:Math.round(gross/(1+r));
+      const dispUnit=l.nonTax?(Number(l.unitPrice)||0):Math.round((Number(l.unitPrice)||0)/(1+r));
+      return {...l,gross,ex,dispUnit};
     });
-    if(!client)selectCustomer(job.client);
-    setShowPicker(false);
-    showToast("✅ 案件を明細に追加しました");
+    const T=rows.reduce((s,l)=>s+l.gross,0);                      // 請求合計（入力した税込額の合計）
+    const E=rows.filter(l=>!l.nonTax).reduce((s,l)=>s+l.ex,0);    // 課税対象（税抜）
+    const N=rows.filter(l=>l.nonTax).reduce((s,l)=>s+l.ex,0);     // 税対象外
+    const tax=Math.floor(E*r);
+    const adj=T-(E+tax+N);                                        // 端数の調整金
+    return {rows,total:T,taxable:E,nonTaxTotal:N,tax,adj,subtotal:E+N+adj};
+  },[lines,taxRate]);
+
+  // ── 案件の選択 ──
+  const invoicedJobIds=useMemo(()=>{
+    const s=new Set();
+    (invoices||[]).filter(v=>v.id!==currentId).forEach(v=>(v.lines||[]).forEach(l=>{if(l.jobId)s.add(l.jobId);}));
+    return s;
+  },[invoices,currentId]);
+  const pickableJobs=useMemo(()=>(jobs||[])
+    .filter(j=>j.jobType!=="stay"&&Number(j.amount)>0&&j.status!=="キャンセル")
+    .sort((a,b)=>{
+      const ai=invoicedJobIds.has(a.id)?1:0,bi=invoicedJobIds.has(b.id)?1:0;
+      if(ai!==bi)return ai-bi;
+      return (b.workDate||"").localeCompare(a.workDate||"");
+    }),[jobs,invoicedJobIds]);
+  const togglePick=id=>setPickSel(prev=>prev.includes(id)?prev.filter(x=>x!==id):[...prev,id]);
+  const addPickedJobs=()=>{
+    const picked=pickableJobs.filter(j=>pickSel.includes(j.id));
+    if(!picked.length){showToast("⚠ 案件を選んでください");return;}
+    appendLines(picked.map(j=>invNewLine({
+      desc:`${j.workDate?`[${j.workDate}]`:""}${j.client||""}　${j.content||""}`.trim(),
+      unitPrice:Number(j.amount)||0,jobId:j.id,
+    })));
+    if(!client&&picked[0].client)selectCustomer(picked[0].client);
+    setPickSel([]);setShowPicker(false);
+    showToast(`✅ ${picked.length}件を明細に追加しました`);
   };
+  const addFromProp=p=>{appendLines([invNewLine({desc:`${p.name}　日常清掃`,unitPrice:Number(p.fee)||0})]);setShowPicker(false);showToast("✅ 追加しました");};
+  const addFromStayProp=p=>{appendLines([invNewLine({desc:`${p.name}　${p.type==="monthly"?"マンスリー清掃":"民泊清掃"}`,unitPrice:Number(p.unitPrice)||0})]);setShowPicker(false);showToast("✅ 追加しました");};
 
-  const addFromProp=(p)=>{
-    setLines(prev=>{
-      const blank=prev.length===1&&!prev[0].desc&&!prev[0].unitPrice;
-      const newLine={id:Date.now()+Math.random(),desc:`${p.name}　日常清掃`,qty:1,unit:"式",unitPrice:Number(p.fee)||0};
-      return blank?[newLine]:[...prev,newLine];
-    });
-    setShowPicker(false);
-    showToast("✅ 日常清掃の物件を明細に追加しました");
-  };
-
-  const addFromStayProp=(p)=>{
-    setLines(prev=>{
-      const blank=prev.length===1&&!prev[0].desc&&!prev[0].unitPrice;
-      const label=p.type==="monthly"?"マンスリー清掃":"民泊清掃";
-      const newLine={id:Date.now()+Math.random(),desc:`${p.name}　${label}`,qty:1,unit:"式",unitPrice:Number(p.unitPrice)||0};
-      return blank?[newLine]:[...prev,newLine];
-    });
-    setShowPicker(false);
-    showToast("✅ 宿泊清掃の物件を明細に追加しました");
-  };
-
-  const total=lines.reduce((s,l)=>s+(Number(l.qty)||0)*(Number(l.unitPrice)||0),0); // 入力額は税込
-  const subtotal=Math.round(total/(1+taxRate/100)); // 税抜金額（逆算）
-  const taxAmt=total-subtotal; // 消費税額（逆算）
-
-  const doPrint=()=>{
-    if(!client){showToast("⚠ 宛先を入力してください");return;}
-    window.print();
-  };
-
-  const buildRecord=()=>({
-    id:currentId||Date.now(), invoiceNo, client, clientAddress, subject, honorific,
-    issueDate, dueDate, note, lines, taxRate, savedAt:Date.now(),
+  // ── 保存・読込（宛名ごとに残り、開いて直した箇所だけ上書きできる）──
+  const buildRecord=(asNew)=>({
+    id:asNew?Date.now():(currentId||Date.now()),invoiceNo,client,clientAddress,subject,honorific,
+    issueDate,dueDate,note,lines,taxRate,status,total:calc.total,savedAt:Date.now(),
   });
-
-  const saveInvoice=async()=>{
+  const saveInvoice=async(asNew=false)=>{
     if(!client){showToast("⚠ 宛先を入力してから保存してください");return;}
-    const rec=buildRecord();
-    const exists=(invoices||[]).some(v=>v.id===rec.id);
-    const updated=exists?(invoices||[]).map(v=>v.id===rec.id?rec:v):[rec,...(invoices||[])];
-    await saveInvoices(updated);
+    const rec=buildRecord(asNew);
+    const exists=!asNew&&(invoices||[]).some(v=>v.id===rec.id);
+    await saveInvoices(exists?(invoices||[]).map(v=>v.id===rec.id?rec:v):[rec,...(invoices||[])]);
     setCurrentId(rec.id);
-    showToast(exists?"✅ 更新しました":"✅ 保存しました");
+    showToast(exists?"✅ 上書き保存しました":"✅ 新しい請求書として保存しました");
   };
-
-  const loadInvoice=(inv)=>{
+  const loadInvoice=inv=>{
     setCurrentId(inv.id);
-    setInvoiceNo(inv.invoiceNo||("INV-"+toDay().replace(/-/g,"")));
-    setClient(inv.client||"");
-    setClientAddress(inv.clientAddress||"");
-    setSubject(inv.subject||"");
-    setHonorific(inv.honorific||"御中");
+    setNoAuto(false);setInvoiceNo(inv.invoiceNo||"");
+    setClient(inv.client||"");setClientAddress(inv.clientAddress||"");
+    setSubject(inv.subject||"");setHonorific(inv.honorific||"御中");
     setIssueDate(inv.issueDate||toDay());
-    setDueDate(inv.dueDate||"");
-    setNote(inv.note||"");
-    setLines(inv.lines&&inv.lines.length?inv.lines:[{id:Date.now(),desc:"",qty:1,unit:"式",unitPrice:0}]);
+    setDueAuto(false);setDueDate(inv.dueDate||"");
+    setNote(inv.note||"");setStatus(inv.status||"未請求");
+    setLines(inv.lines&&inv.lines.length?inv.lines.map(l=>({nonTax:false,jobId:null,...l})):[invNewLine()]);
     setTaxRate(inv.taxRate??consumptionTax);
     setShowList(false);
-    showToast(`📂 ${inv.client}様の請求書を読み込みました`);
+    showToast(`📂 ${inv.client}の請求書を開きました`);
   };
-
-  const duplicateInvoice=(inv)=>{
+  // 前回の請求書をベースに新しく作る（番号・日付・状況だけ新しくする）
+  const duplicateInvoice=inv=>{
     loadInvoice(inv);
-    setCurrentId(null);
-    setInvoiceNo("INV-"+toDay().replace(/-/g,""));
-    setIssueDate(toDay());
-    showToast("📄 複製しました（保存すると新しい請求書として保存されます）");
+    setCurrentId(null);setNoAuto(true);setStatus("未請求");
+    setIssueDate(toDay());setDueAuto(true);
+    showToast("📄 複製しました（保存すると新しい請求書になります）");
   };
-
   const deleteInvoice=async id=>{
     if(!confirm("削除しますか？"))return;
     await saveInvoices((invoices||[]).filter(v=>v.id!==id));
     if(currentId===id)setCurrentId(null);
     showToast("🗑 削除しました");
   };
-
+  const cycleStatus=async inv=>{
+    const next=INV_STATUSES[(INV_STATUSES.indexOf(inv.status||"未請求")+1)%INV_STATUSES.length];
+    await saveInvoices((invoices||[]).map(v=>v.id===inv.id?{...v,status:next}:v));
+    if(currentId===inv.id)setStatus(next);
+    showToast(`✅ ${next} にしました`);
+  };
   const newInvoice=()=>{
-    setCurrentId(null);
-    setInvoiceNo("INV-"+toDay().replace(/-/g,""));
+    setCurrentId(null);setNoAuto(true);
     setClient("");setClientAddress("");setSubject("");setHonorific("御中");
-    setIssueDate(toDay());setDueDate("");setNote("");
-    setLines([{id:Date.now(),desc:"",qty:1,unit:"式",unitPrice:0}]);setTaxRate(consumptionTax);
+    setIssueDate(toDay());setDueAuto(true);
+    setNote("");setStatus("未請求");setLines([invNewLine()]);setTaxRate(consumptionTax);
     showToast("📝 新規作成モードにしました");
   };
+  const doPrint=()=>{if(!client){showToast("⚠ 宛先を入力してください");return;}window.print();};
+
+  // 保存済み一覧：宛名ごとにまとめる
+  const groups=useMemo(()=>{
+    const q=listQuery.trim();
+    const map={};
+    (invoices||[]).forEach(v=>{
+      if(listFilter!=="全て"&&(v.status||"未請求")!==listFilter)return;
+      if(q&&!((v.client||"").includes(q)||(v.invoiceNo||"").includes(q)||(v.subject||"").includes(q)))return;
+      const key=v.client||"（宛先なし）";
+      (map[key]=map[key]||[]).push(v);
+    });
+    return Object.entries(map).map(([name,list])=>({
+      name,
+      list:[...list].sort((a,b)=>(b.issueDate||"").localeCompare(a.issueDate||"")||(b.savedAt||0)-(a.savedAt||0)),
+      latest:Math.max(...list.map(v=>v.savedAt||0)),
+    })).sort((a,b)=>b.latest-a.latest);
+  },[invoices,listFilter,listQuery]);
+  const unpaidTotal=useMemo(()=>(invoices||[]).filter(v=>(v.status||"未請求")==="請求済").reduce((s,v)=>s+(Number(v.total)||0),0),[invoices]);
+  const invTotalOf=inv=>inv.total!=null?inv.total:(inv.lines||[]).reduce((s,l)=>s+(Number(l.qty)||0)*(Number(l.unitPrice)||0),0);
+  const exact={WebkitPrintColorAdjust:"exact",printColorAdjust:"exact"};
+  const otherRate=Number(taxRate)===8?10:8;
 
   return <div style={{animation:"fadeUp .3s ease"}}>
     <div className="no-print">
       <div style={{...S.card,marginBottom:12}}>
         <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:12,flexWrap:"wrap",gap:6}}>
-          <div style={S.sTitle}>🧾 請求書を作成{currentId&&<span style={{fontSize:11,color:"#1e6091",fontWeight:500,marginLeft:8}}>（編集中：{invoiceNo}）</span>}</div>
+          <div style={S.sTitle}>🧾 請求書を作成{currentId&&<span style={{fontSize:11,color:"#1e6091",fontWeight:500,marginLeft:8}}>（保存済みを編集中）</span>}</div>
           <div style={{display:"flex",gap:6}}>
-            <button onClick={()=>setShowList(true)} style={{...S.cancelBtn,padding:"6px 12px",fontSize:11}}>📂 保存済み一覧</button>
-            {currentId&&<button onClick={newInvoice} style={{...S.cancelBtn,padding:"6px 12px",fontSize:11}}>📝 新規作成</button>}
+            <button onClick={()=>setShowList(true)} style={{...S.cancelBtn,padding:"6px 12px",fontSize:11}}>📂 宛名ごとの保存一覧</button>
+            {currentId&&<button onClick={newInvoice} style={{...S.cancelBtn,padding:"6px 12px",fontSize:11}}>📝 新規</button>}
           </div>
         </div>
 
         <FR label="宛先（お客様名）">
-          <input type="text" value={client} onChange={e=>{setClient(e.target.value);selectCustomer(e.target.value);}} placeholder="鳥井さん" list="invclist"/>
+          <input type="text" value={client} onChange={e=>{setClient(e.target.value);selectCustomer(e.target.value);}} placeholder="インテリアエージェント香椎支店 武田" list="invclist"/>
           <datalist id="invclist">{(customers||[]).map(c=><option key={c.id} value={c.name}/>)}</datalist>
+          {sameClientInvoices.length>0&&<div style={{marginTop:6,background:"#eff6ff",border:"1px solid #bfdbfe",borderRadius:8,padding:"8px 10px"}}>
+            <div style={{fontSize:11,color:"#1e40af",fontWeight:700,marginBottom:6}}>💾 この宛名の保存済み {sameClientInvoices.length}件（開くと、直したい所だけ修正できます）</div>
+            <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+              {sameClientInvoices.slice(0,4).map(v=><button key={v.id} onClick={()=>loadInvoice(v)} style={{background:"#fff",border:"1px solid #93c5fd",borderRadius:6,padding:"4px 8px",fontSize:10,color:"#1e40af",cursor:"pointer"}}>
+                {(v.issueDate||"").slice(5).replace("-","/")}・{yen(invTotalOf(v))}・{v.status||"未請求"}
+              </button>)}
+            </div>
+          </div>}
         </FR>
         <FR label="敬称">
           <div style={{display:"flex",gap:8}}>
@@ -1755,44 +1820,68 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
           </div>
         </FR>
         <FR label="宛先住所（任意）"><input type="text" value={clientAddress} onChange={e=>setClientAddress(e.target.value)} placeholder="福岡市…"/></FR>
-        <FR label="件名（任意）"><input type="text" value={subject} onChange={e=>setSubject(e.target.value)} placeholder="7月請求"/></FR>
+        <FR label="件名（任意）"><input type="text" value={subject} onChange={e=>setSubject(e.target.value)} placeholder="12月10日完工"/></FR>
 
         <div style={{display:"flex",gap:16}}>
           <div style={{flex:1,minWidth:0}}><FR label="発行日"><input type="date" value={issueDate} onChange={e=>setIssueDate(e.target.value)} style={{width:"100%",boxSizing:"border-box"}}/></FR></div>
-          <div style={{flex:1,minWidth:0}}><FR label="支払期限（任意）"><input type="date" value={dueDate} onChange={e=>setDueDate(e.target.value)} style={{width:"100%",boxSizing:"border-box"}}/></FR></div>
+          <div style={{flex:1,minWidth:0}}><FR label={dueAuto?"支払期限（翌月末・自動）":"支払期限"}><input type="date" value={dueDate} onChange={e=>{setDueAuto(false);setDueDate(e.target.value);}} style={{width:"100%",boxSizing:"border-box"}}/></FR></div>
         </div>
+        <FR label={noAuto?"請求書番号（自動）":"請求書番号"}>
+          <input type="text" value={invoiceNo} onChange={e=>{setNoAuto(false);setInvoiceNo(e.target.value);}}/>
+        </FR>
 
-        <button onClick={()=>setShowPicker(true)} style={{...S.cancelBtn,marginBottom:12}}>📋 案件・日常清掃・宿泊清掃から明細を追加</button>
+        <button onClick={()=>{setPickSel([]);setShowPicker(true);}} style={{...S.cancelBtn,marginBottom:12}}>📋 案件・日常清掃・宿泊清掃から明細を追加</button>
 
         <div style={S.sTitle}>明細</div>
-        <p style={{fontSize:11,color:"#aaa",marginTop:-4,marginBottom:8}}>※単価は税込金額を入力してください（消費税は自動で逆算されます）</p>
-        {lines.map((l,i)=><div key={l.id} style={{display:"flex",gap:6,alignItems:"center",marginBottom:8}}>
-          <div style={{display:"flex",flexDirection:"column",gap:1}}>
-            <button onClick={()=>moveLine(l.id,-1)} disabled={i===0} style={{...S.iconBtn,padding:"0 4px",fontSize:10,opacity:i===0?0.3:1}}>▲</button>
-            <button onClick={()=>moveLine(l.id,1)} disabled={i===lines.length-1} style={{...S.iconBtn,padding:"0 4px",fontSize:10,opacity:i===lines.length-1?0.3:1}}>▼</button>
+        <p style={{fontSize:11,color:"#aaa",marginTop:-4,marginBottom:8}}>単価は税込で入力します。駐車場代など消費税がかからない行は「税対象外」にしてください。</p>
+        {lines.map((l,i)=><div key={l.id} style={{marginBottom:10,paddingBottom:8,borderBottom:"1px solid #f5eeee"}}>
+          <div style={{display:"flex",gap:6,alignItems:"center",marginBottom:6}}>
+            <div style={{display:"flex",flexDirection:"column",gap:1}}>
+              <button onClick={()=>moveLine(l.id,-1)} disabled={i===0} style={{...S.iconBtn,padding:"0 4px",fontSize:10,opacity:i===0?0.3:1}}>▲</button>
+              <button onClick={()=>moveLine(l.id,1)} disabled={i===lines.length-1} style={{...S.iconBtn,padding:"0 4px",fontSize:10,opacity:i===lines.length-1?0.3:1}}>▼</button>
+            </div>
+            <input type="text" value={l.desc} onChange={e=>updLine(l.id,{desc:e.target.value})} placeholder="品目（例：駐車場代）" style={{flex:1}}/>
+            <button onClick={()=>delLine(l.id)} style={{...S.iconBtn,color:"#ccc",fontSize:16}}>✕</button>
           </div>
-          <input type="text" value={l.desc} onChange={e=>updLine(l.id,"desc",e.target.value)} placeholder="品目（例：ハウスクリーニング）" style={{flex:1}}/>
-          <NumInput value={l.qty} onCommit={v=>updLine(l.id,"qty",v)} min={1} style={{width:36,textAlign:"center"}}/>
-          <input type="text" value={l.unit||"式"} onChange={e=>updLine(l.id,"unit",e.target.value)} style={{width:32,textAlign:"center",padding:"7px 2px"}}/>
-          <span style={{fontSize:11,color:"#aaa"}}>×</span>
-          <NumInput value={l.unitPrice} onCommit={v=>updLine(l.id,"unitPrice",v)} min={0} style={{width:90,textAlign:"center"}}/>
-          <button onClick={()=>delLine(l.id)} style={{...S.iconBtn,color:"#ccc"}}>✕</button>
+          <div style={{display:"flex",gap:6,alignItems:"center",paddingLeft:26}}>
+            <NumInput value={l.qty} onCommit={v=>updLine(l.id,{qty:v})} min={1} style={{width:36,textAlign:"center"}}/>
+            <input type="text" value={l.unit||"式"} onChange={e=>updLine(l.id,{unit:e.target.value})} style={{width:32,textAlign:"center",padding:"7px 2px"}}/>
+            <span style={{fontSize:11,color:"#aaa"}}>×</span>
+            <NumInput value={l.unitPrice} onCommit={v=>updLine(l.id,{unitPrice:v})} min={0} style={{width:90,textAlign:"center"}}/>
+            <button onClick={()=>updLine(l.id,{nonTax:!l.nonTax})}
+              style={{padding:"6px 8px",borderRadius:8,border:"1.5px solid",fontSize:11,cursor:"pointer",whiteSpace:"nowrap",fontWeight:700,
+                background:l.nonTax?"#fff7ed":"#f5f5f5",color:l.nonTax?"#c2410c":"#999",borderColor:l.nonTax?"#fdba74":"#ddd"}}>
+              {l.nonTax?"税対象外":"課税"}
+            </button>
+          </div>
         </div>)}
-        <button onClick={addLine} style={{...S.cancelBtn,marginBottom:12}}>＋ 品目を追加</button>
+        <button onClick={()=>setLines([...lines,invNewLine()])} style={{...S.cancelBtn,marginBottom:12}}>＋ 品目を追加</button>
+        <button onClick={()=>setLines([...lines,invNewLine({desc:"駐車場代",unitPrice:0,nonTax:true})])} style={{...S.cancelBtn,marginBottom:12,marginLeft:8}}>＋ 駐車場代（対象外）</button>
 
         <FR label="消費税率（%）"><NumInput value={taxRate} onCommit={setTaxRate} min={0} style={{width:80}}/></FR>
         <FR label="備考"><textarea value={note} onChange={e=>setNote(e.target.value)} rows={2} style={{width:"100%",border:"1.5px solid #e0d0d0",borderRadius:8,padding:"7px 10px",fontSize:13,resize:"vertical",outline:"none"}} placeholder="納品場所・支払方法など"/></FR>
 
+        <FR label="請求状況">
+          <div style={{display:"flex",gap:6}}>
+            {INV_STATUSES.map(s=>{const st=INV_STATUS_STYLE[s];const on=status===s;return <button key={s} type="button" onClick={()=>setStatus(s)}
+              style={{...S.seg,...(on?{background:st.bg,borderColor:st.border,color:st.color,fontWeight:700}:{})}}>{s}</button>;})}
+          </div>
+        </FR>
+
         <div style={{background:"#f0fdf4",borderRadius:10,padding:"10px 14px",marginBottom:12}}>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:"#666"}}><span>小計</span><span>{yen(subtotal)}</span></div>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:"#666"}}><span>消費税（{taxRate}%）</span><span>{yen(taxAmt)}</span></div>
-          <div style={{display:"flex",justifyContent:"space-between",fontWeight:700,fontSize:16,color:"#166534",marginTop:4,borderTop:"1px solid #d1fae5",paddingTop:4}}><span>合計</span><span>{yen(total)}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:"#666"}}><span>小計{calc.adj!==0?"（調整金含む）":""}</span><span>{yen(calc.subtotal)}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:12,color:"#666"}}><span>消費税（{taxRate}%）</span><span>{yen(calc.tax)}</span></div>
+          {calc.adj!==0&&<div style={{fontSize:10,color:"#c2410c",marginTop:2}}>端数の調整金 {calc.adj>0?"+":"−"}{Math.abs(calc.adj)}円 を自動で入れています</div>}
+          <div style={{display:"flex",justifyContent:"space-between",fontWeight:700,fontSize:16,color:"#166534",marginTop:4,borderTop:"1px solid #d1fae5",paddingTop:4}}><span>合計</span><span>{yen(calc.total)}</span></div>
         </div>
 
-        <div style={{display:"flex",gap:8}}>
-          <button style={{...S.cancelBtn,flex:1}} onClick={saveInvoice}>💾 {currentId?"更新保存":"保存"}</button>
-          <button style={{...S.saveBtn,flex:2}} onClick={doPrint}>🖨 印刷してPDFで保存</button>
-        </div>
+        {currentId
+          ?<div style={{display:"flex",gap:8,marginBottom:8}}>
+            <button style={{...S.saveBtn,flex:2}} onClick={()=>saveInvoice(false)}>💾 上書き保存</button>
+            <button style={{...S.cancelBtn,flex:1,fontSize:12}} onClick={()=>saveInvoice(true)}>別で保存</button>
+          </div>
+          :<button style={{...S.saveBtn,marginBottom:8}} onClick={()=>saveInvoice(false)}>💾 宛名「{client||"未入力"}」で保存</button>}
+        <button style={{...S.cancelBtn,width:"100%"}} onClick={doPrint}>🖨 印刷してPDFで保存</button>
         <p style={{fontSize:10,color:"#bbb",marginTop:8,textAlign:"center"}}>印刷ダイアログで「PDFに保存」を選ぶとファイルとして保存できます</p>
       </div>
 
@@ -1800,171 +1889,193 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
         <div style={{...S.modal,paddingBottom:32}} onClick={e=>e.stopPropagation()}>
           <div style={{fontWeight:700,fontSize:15,color:"#8b0000",marginBottom:10}}>📋 明細を選択</div>
           <div style={{display:"flex",gap:6,marginBottom:12,flexWrap:"wrap"}}>
-            <button onClick={()=>setPickerTab("jobs")} style={{...S.seg,...(pickerTab==="jobs"?{background:"#fff5f5",borderColor:"#c0392b",color:"#c0392b",fontWeight:700}:{})}}>案件</button>
-            <button onClick={()=>setPickerTab("daily")} style={{...S.seg,...(pickerTab==="daily"?{background:"#ecfdf5",borderColor:"#2fa84f",color:"#2fa84f",fontWeight:700}:{})}}>🏠日常清掃</button>
-            <button onClick={()=>setPickerTab("stay")} style={{...S.seg,...(pickerTab==="stay"?{background:"#eff6ff",borderColor:"#1e6091",color:"#1e6091",fontWeight:700}:{})}}>🏨宿泊清掃</button>
+            {[["jobs","案件","#c0392b","#fff5f5"],["daily","🏠日常清掃",INV_GREEN,"#ecfdf5"],["stay","🏨宿泊清掃","#1e6091","#eff6ff"]].map(([k,label,c,bg])=>
+              <button key={k} onClick={()=>setPickerTab(k)} style={{...S.seg,...(pickerTab===k?{background:bg,borderColor:c,color:c,fontWeight:700}:{})}}>{label}</button>)}
           </div>
-          {pickerTab==="jobs"?
-            (pickableJobs.length===0?<div style={S.empty}>金額のある案件がありません</div>:
+          {pickerTab==="jobs"?(pickableJobs.length===0?<div style={S.empty}>金額のある案件がありません</div>:<>
+            <p style={{fontSize:11,color:"#aaa",marginBottom:8}}>複数選んで、まとめて追加できます。</p>
+            <div style={{display:"flex",flexDirection:"column",gap:8,maxHeight:"42vh",overflowY:"auto"}}>
+              {pickableJobs.map(job=>{
+                const on=pickSel.includes(job.id);const inv=invoicedJobIds.has(job.id);
+                return <div key={job.id} onClick={()=>togglePick(job.id)}
+                  style={{padding:"10px 12px",borderRadius:10,border:`1.5px solid ${on?INV_GREEN:"#e0d0d0"}`,background:on?"#eef8f0":"#fff",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+                  <div style={{minWidth:0}}>
+                    <div style={{fontWeight:700,fontSize:13}}>{on?"☑ ":"☐ "}{job.client}{inv&&<span style={{marginLeft:6,background:"#dbeafe",color:"#1e40af",fontSize:9,borderRadius:4,padding:"1px 5px"}}>請求書あり</span>}</div>
+                    <div style={{fontSize:11,color:"#888"}}>{job.content}{job.workDate?`・${job.workDate}`:""}・{job.status}</div>
+                  </div>
+                  <div style={{fontWeight:700,color:"#2d6a4f",fontSize:13,whiteSpace:"nowrap"}}>{yen(job.amount)}</div>
+                </div>;
+              })}
+            </div>
+            <button style={{...S.saveBtn,marginTop:12}} onClick={addPickedJobs}>選んだ案件を追加（{pickSel.length}件）</button>
+          </>):pickerTab==="daily"?((dailyProps||[]).length===0?<div style={S.empty}>日常清掃の物件が登録されていません</div>:
             <div style={{display:"flex",flexDirection:"column",gap:8,maxHeight:"45vh",overflowY:"auto"}}>
-              {pickableJobs.map(job=><div key={job.id} onClick={()=>addFromJob(job)}
-                style={{padding:"10px 12px",borderRadius:10,border:"1.5px solid #e0d0d0",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                <div>
-                  <div style={{fontWeight:700,fontSize:13}}>{job.client}</div>
-                  <div style={{fontSize:11,color:"#888"}}>{job.content}{job.workDate?`・${job.workDate}`:""}</div>
-                </div>
-                <div style={{fontWeight:700,color:"#2d6a4f",fontSize:13}}>{yen(job.amount)}</div>
-              </div>)}
-            </div>)
-          :pickerTab==="daily"?
-            ((dailyProps||[]).length===0?<div style={S.empty}>日常清掃の物件が登録されていません</div>:
-            <div style={{display:"flex",flexDirection:"column",gap:8,maxHeight:"45vh",overflowY:"auto"}}>
-              {(dailyProps||[]).map(p=><div key={p.id} onClick={()=>addFromProp(p)}
-                style={{padding:"10px 12px",borderRadius:10,border:"1.5px solid #e0d0d0",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                <div>
-                  <div style={{fontWeight:700,fontSize:13}}>{p.name}</div>
-                  <div style={{fontSize:11,color:"#888"}}>日常清掃・月額</div>
-                </div>
+              {(dailyProps||[]).map(p=><div key={p.id} onClick={()=>addFromProp(p)} style={{padding:"10px 12px",borderRadius:10,border:"1.5px solid #e0d0d0",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <div><div style={{fontWeight:700,fontSize:13}}>{p.name}</div><div style={{fontSize:11,color:"#888"}}>日常清掃・月額</div></div>
                 <div style={{fontWeight:700,color:"#2d6a4f",fontSize:13}}>{yen(p.fee)}</div>
               </div>)}
-            </div>)
-          :
-            ((stayProps||[]).length===0?<div style={S.empty}>宿泊清掃の物件が登録されていません</div>:
+            </div>):((stayProps||[]).length===0?<div style={S.empty}>宿泊清掃の物件が登録されていません</div>:
             <div style={{display:"flex",flexDirection:"column",gap:8,maxHeight:"45vh",overflowY:"auto"}}>
-              {(stayProps||[]).map(p=><div key={p.id} onClick={()=>addFromStayProp(p)}
-                style={{padding:"10px 12px",borderRadius:10,border:"1.5px solid #e0d0d0",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
-                <div>
-                  <div style={{fontWeight:700,fontSize:13}}>{p.name}</div>
-                  <div style={{fontSize:11,color:"#888"}}>{p.type==="monthly"?"マンスリー":"民泊"}・1回単価</div>
-                </div>
+              {(stayProps||[]).map(p=><div key={p.id} onClick={()=>addFromStayProp(p)} style={{padding:"10px 12px",borderRadius:10,border:"1.5px solid #e0d0d0",cursor:"pointer",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                <div><div style={{fontWeight:700,fontSize:13}}>{p.name}</div><div style={{fontSize:11,color:"#888"}}>{p.type==="monthly"?"マンスリー":"民泊"}・1回単価</div></div>
                 <div style={{fontWeight:700,color:"#2d6a4f",fontSize:13}}>{yen(p.unitPrice)}</div>
               </div>)}
-            </div>)
-          }
+            </div>)}
           <button style={{...S.cancelBtn,width:"100%",marginTop:14}} onClick={()=>setShowPicker(false)}>閉じる</button>
         </div>
       </div>}
 
       {showList&&<div style={S.modalBg} onClick={()=>setShowList(false)}>
         <div style={{...S.modal,paddingBottom:32}} onClick={e=>e.stopPropagation()}>
-          <div style={{fontWeight:700,fontSize:15,color:"#8b0000",marginBottom:14}}>📂 保存済み請求書</div>
-          {(!invoices||invoices.length===0)?<div style={S.empty}>保存された請求書がありません</div>:
-          <div style={{display:"flex",flexDirection:"column",gap:8,maxHeight:"55vh",overflowY:"auto"}}>
-            {[...(invoices||[])].sort((a,b)=>(b.savedAt||0)-(a.savedAt||0)).map(inv=>{
-              const invTotal=(inv.lines||[]).reduce((s,l)=>s+(Number(l.qty)||0)*(Number(l.unitPrice)||0),0);
-              return <div key={inv.id} style={{padding:"10px 12px",borderRadius:10,border:currentId===inv.id?`1.5px solid ${INV_GREEN}`:"1.5px solid #e0d0d0"}}>
-                <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6}}>
-                  <div>
-                    <div style={{fontWeight:700,fontSize:13}}>{inv.client} {inv.honorific}</div>
-                    <div style={{fontSize:11,color:"#888"}}>{inv.invoiceNo}・{inv.issueDate}{inv.subject?`・${inv.subject}`:""}</div>
+          <div style={{fontWeight:700,fontSize:15,color:"#8b0000",marginBottom:6}}>📂 宛名ごとの保存一覧</div>
+          <div style={{fontSize:12,color:"#1e40af",marginBottom:10}}>入金待ち（請求済）の合計：<b>{yen(unpaidTotal)}</b></div>
+          <input type="text" value={listQuery} onChange={e=>setListQuery(e.target.value)} placeholder="🔍 宛名・請求書番号・件名で検索" style={{width:"100%",marginBottom:10,boxSizing:"border-box"}}/>
+          <div style={{display:"flex",gap:6,marginBottom:12,flexWrap:"wrap"}}>
+            {["全て",...INV_STATUSES].map(s=><button key={s} onClick={()=>setListFilter(s)} style={{padding:"5px 12px",borderRadius:20,border:"1.5px solid",fontSize:11,cursor:"pointer",fontWeight:600,background:listFilter===s?"#c0392b":"#fff",color:listFilter===s?"#fff":"#888",borderColor:listFilter===s?"#c0392b":"#ddd"}}>{s}</button>)}
+          </div>
+          {groups.length===0?<div style={S.empty}>該当する請求書がありません</div>:
+            <div style={{display:"flex",flexDirection:"column",gap:10,maxHeight:"52vh",overflowY:"auto"}}>
+              {groups.map(g=>{
+                const open=openGroups[g.name]!==false; // 初期は開いた状態
+                const gUnpaid=g.list.filter(v=>(v.status||"未請求")==="請求済").reduce((s,v)=>s+invTotalOf(v),0);
+                return <div key={g.name} style={{border:"1.5px solid #e0d0d0",borderRadius:12,overflow:"hidden"}}>
+                  <div onClick={()=>setOpenGroups({...openGroups,[g.name]:!open})} style={{background:"#faf8f5",padding:"10px 12px",display:"flex",justifyContent:"space-between",alignItems:"center",cursor:"pointer",gap:8}}>
+                    <div style={{minWidth:0}}>
+                      <div style={{fontWeight:700,fontSize:13}}>{open?"▼":"▶"} 👤 {g.name}</div>
+                      <div style={{fontSize:10,color:"#888",marginTop:2}}>{g.list.length}件{gUnpaid>0&&<span style={{color:"#1e40af",marginLeft:6}}>入金待ち {yen(gUnpaid)}</span>}</div>
+                    </div>
                   </div>
-                  <div style={{fontWeight:700,color:"#2d6a4f",fontSize:13}}>{yen(invTotal)}</div>
-                </div>
-                <div style={{display:"flex",gap:6}}>
-                  <button onClick={()=>loadInvoice(inv)} style={{...S.cancelBtn,flex:1,padding:"6px 0",fontSize:11}}>✏️ 編集</button>
-                  <button onClick={()=>duplicateInvoice(inv)} style={{...S.cancelBtn,flex:1,padding:"6px 0",fontSize:11}}>📄 複製</button>
-                  <button onClick={()=>deleteInvoice(inv.id)} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,color:"#e74c3c"}}>✕</button>
-                </div>
-              </div>;
-            })}
-          </div>}
+                  {open&&g.list.map(inv=>{
+                    const st=INV_STATUS_STYLE[inv.status||"未請求"];
+                    return <div key={inv.id} style={{padding:"10px 12px",borderTop:"1px solid #f0e8e8",background:currentId===inv.id?"#eef8f0":"#fff"}}>
+                      <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6,gap:8}}>
+                        <div style={{minWidth:0}}>
+                          <div style={{fontSize:12,fontWeight:600}}>{inv.invoiceNo}</div>
+                          <div style={{fontSize:11,color:"#888"}}>{inv.issueDate}{inv.subject?`・${inv.subject}`:""}</div>
+                        </div>
+                        <div style={{textAlign:"right",flexShrink:0}}>
+                          <div style={{fontWeight:700,color:"#2d6a4f",fontSize:13}}>{yen(invTotalOf(inv))}</div>
+                          <button onClick={()=>cycleStatus(inv)} style={{marginTop:4,background:st.bg,color:st.color,border:`1px solid ${st.border}`,borderRadius:6,padding:"2px 8px",fontSize:10,fontWeight:700,cursor:"pointer"}}>{inv.status||"未請求"} ⟳</button>
+                        </div>
+                      </div>
+                      <div style={{display:"flex",gap:6}}>
+                        <button onClick={()=>loadInvoice(inv)} style={{...S.cancelBtn,flex:1,padding:"6px 0",fontSize:11}}>✏️ 開いて修正</button>
+                        <button onClick={()=>duplicateInvoice(inv)} style={{...S.cancelBtn,flex:1,padding:"6px 0",fontSize:11}}>📄 これをベースに新規</button>
+                        <button onClick={()=>deleteInvoice(inv.id)} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,color:"#e74c3c"}}>✕</button>
+                      </div>
+                    </div>;
+                  })}
+                </div>;
+              })}
+            </div>}
           <button style={{...S.cancelBtn,width:"100%",marginTop:14}} onClick={()=>setShowList(false)}>閉じる</button>
         </div>
       </div>}
     </div>
 
+    {/* ───────── 印刷される請求書本体 ───────── */}
     <div className="invoice-print-area" style={{background:"#fff",borderRadius:14,padding:"32px 28px",boxShadow:"0 2px 8px rgba(0,0,0,0.07)",color:"#222"}}>
-      <div style={{height:5,background:INV_GREEN,marginBottom:24,borderRadius:2}}/>
+      <div style={{height:5,background:INV_GREEN,marginBottom:24,borderRadius:2,...exact}}/>
 
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:20}}>
         <h1 style={{fontSize:26,fontWeight:700,letterSpacing:6}}>請求書</h1>
         <div style={{textAlign:"right",fontSize:12,color:"#555"}}>
           <div>{fmtDateJp(issueDate)}</div>
-          <div>請求書番号：{invoiceNo}</div>
+          <div>請求書番号: {invoiceNo}</div>
         </div>
       </div>
 
-      <div style={{display:"flex",justifyContent:"space-between",marginBottom:16}}>
-        <div>
+      <div style={{display:"flex",justifyContent:"space-between",gap:16,marginBottom:16}}>
+        <div style={{flex:1,minWidth:0}}>
           <div style={{fontSize:17,fontWeight:700,marginBottom:6}}>{client||"（宛先未入力）"} {honorific}</div>
+          {clientAddress&&<div style={{fontSize:11,color:"#777"}}>{clientAddress}</div>}
           {subject&&<div style={{fontSize:12,color:"#555"}}>件名：{subject}</div>}
           <div style={{fontSize:12,color:"#555",marginTop:2}}>下記のとおりご請求申し上げます。</div>
+          <div style={{marginTop:16}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",borderBottom:`3px solid ${INV_GREEN}`,paddingBottom:4,maxWidth:280,...exact}}>
+              <span style={{fontSize:13}}>ご請求金額</span>
+              <span style={{fontSize:20,fontWeight:700}}>¥ {Math.round(calc.total).toLocaleString()}</span>
+            </div>
+            {dueDate&&<div style={{fontSize:12,color:"#555",marginTop:8}}>お支払期限：{fmtDateJp(dueDate)}</div>}
+          </div>
         </div>
-        <div style={{textAlign:"right",fontSize:12,color:"#333",lineHeight:1.8}}>
-          <div style={{fontWeight:700,fontSize:14}}>{ic.companyName||"（屋号未設定）"}</div>
-          {ic.companyRep&&<div>{ic.companyRep}</div>}
-          {ic.registNo&&<div>登録番号：{ic.registNo}</div>}
-          {(ic.companyPostal||ic.companyAddress)&&<div style={{marginTop:4}}>
-            {ic.companyPostal&&<>〒{ic.companyPostal}<br/></>}
-            {ic.companyAddress}
+        <div style={{position:"relative",fontSize:12,color:"#333",lineHeight:1.8,minWidth:190,maxWidth:260}}>
+          <img src={INV_STAMP_URL} alt="" onError={e=>{e.currentTarget.style.display="none";}}
+            style={{position:"absolute",right:0,top:0,width:64,height:64,objectFit:"contain",opacity:0.9}}/>
+          <div style={{fontWeight:700,fontSize:14,paddingRight:70}}>{ic.companyName||"（屋号未設定）"}</div>
+          {ic.companyRep&&<div style={{paddingRight:70}}>{ic.companyRep}</div>}
+          {ic.registNo&&<div>登録番号: {ic.registNo}</div>}
+          {(ic.companyPostal||ic.companyAddress)&&<div style={{marginTop:4,fontSize:11}}>
+            {ic.companyPostal&&<>〒{ic.companyPostal}<br/></>}{ic.companyAddress}
           </div>}
-          {ic.companyPhone&&<div style={{marginTop:4}}>TEL：{ic.companyPhone}</div>}
-          {ic.companyEmail&&<div>{ic.companyEmail}</div>}
+          {ic.companyPhone&&<div style={{marginTop:4,fontSize:11}}>TEL:{ic.companyPhone}</div>}
+          {ic.companyEmail&&<div style={{fontSize:11}}>{ic.companyEmail}</div>}
         </div>
-      </div>
-
-      <div style={{marginBottom:20}}>
-        <div style={{fontSize:13,color:"#333",marginBottom:2}}>ご請求金額</div>
-        <div style={{fontSize:28,fontWeight:700,color:"#222",borderBottom:`3px solid ${INV_GREEN}`,display:"inline-block",paddingBottom:4}}>¥ {Math.round(total).toLocaleString()}</div>
-        {dueDate&&<div style={{fontSize:12,color:"#555",marginTop:8}}>お支払期限：{fmtDateJp(dueDate)}</div>}
       </div>
 
       <table style={{width:"100%",borderCollapse:"collapse",marginBottom:16}}>
-        <thead><tr style={{background:INV_GREEN,color:"#fff"}}>
-          <th style={{textAlign:"left",padding:"8px 8px",fontSize:12,fontWeight:700}}>品目</th>
-          <th style={{textAlign:"center",padding:"8px 6px",fontSize:12,fontWeight:700,width:60}}>数量</th>
-          <th style={{textAlign:"right",padding:"8px 6px",fontSize:12,fontWeight:700,width:100}}>単価</th>
-          <th style={{textAlign:"right",padding:"8px 8px",fontSize:12,fontWeight:700,width:110}}>金額</th>
+        <thead><tr style={{background:INV_GREEN,color:"#fff",...exact}}>
+          <th style={{textAlign:"center",padding:"8px 8px",fontSize:12,fontWeight:700,background:INV_GREEN,color:"#fff",position:"static",borderBottom:"none",...exact}}>品目</th>
+          <th style={{textAlign:"center",padding:"8px 6px",fontSize:12,fontWeight:700,width:60,background:INV_GREEN,color:"#fff",position:"static",borderBottom:"none",...exact}}>数量</th>
+          <th style={{textAlign:"right",padding:"8px 6px",fontSize:12,fontWeight:700,width:90,background:INV_GREEN,color:"#fff",position:"static",borderBottom:"none",...exact}}>単価</th>
+          <th style={{textAlign:"right",padding:"8px 8px",fontSize:12,fontWeight:700,width:100,background:INV_GREEN,color:"#fff",position:"static",borderBottom:"none",...exact}}>金額</th>
         </tr></thead>
-        <tbody>{lines.filter(l=>l.desc||l.unitPrice).map((l,i)=><tr key={l.id} style={{background:i%2===1?"#eef8f0":"#fff",borderBottom:"1px solid #eee"}}>
-          <td style={{textAlign:"left",padding:"8px 8px",fontSize:13}}>{l.desc||"（品目未入力）"}</td>
-          <td style={{textAlign:"center",padding:"8px 6px",fontSize:13}}>{l.qty}{l.unit||"式"}</td>
-          <td style={{textAlign:"right",padding:"8px 6px",fontSize:13}}>{yen(l.unitPrice)}</td>
-          <td style={{textAlign:"right",padding:"8px 8px",fontSize:13,fontWeight:700}}>{yen((Number(l.qty)||0)*(Number(l.unitPrice)||0))}</td>
-        </tr>)}</tbody>
+        <tbody>
+          {calc.rows.map((l,i)=><tr key={l.id} style={{background:i%2===1?"#eef8f0":"#fff",borderBottom:"1px solid #eee",...exact}}>
+            <td style={{textAlign:"left",padding:"8px 8px",fontSize:13}}>{l.desc||"（品目未入力）"}</td>
+            <td style={{textAlign:"center",padding:"8px 6px",fontSize:13,whiteSpace:"nowrap"}}>{l.qty}{l.unit||"式"}</td>
+            <td style={{textAlign:"right",padding:"8px 6px",fontSize:13}}>{Math.round(l.dispUnit).toLocaleString()}</td>
+            <td style={{textAlign:"right",padding:"8px 8px",fontSize:13}}>{Math.round(l.ex).toLocaleString()}</td>
+          </tr>)}
+          {calc.adj!==0&&<tr style={{background:calc.rows.length%2===1?"#eef8f0":"#fff",...exact}}>
+            <td style={{textAlign:"left",padding:"8px 8px",fontSize:13}}>調整金</td>
+            <td style={{textAlign:"center",padding:"8px 6px",fontSize:13}}>1式</td>
+            <td style={{textAlign:"right",padding:"8px 6px",fontSize:13}}>{calc.adj.toLocaleString()}</td>
+            <td style={{textAlign:"right",padding:"8px 8px",fontSize:13}}>{calc.adj.toLocaleString()}</td>
+          </tr>}
+        </tbody>
       </table>
 
-      <div style={{display:"flex",justifyContent:"flex-end",marginBottom:16}}>
-        <div style={{width:240}}>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:13,padding:"4px 0"}}><span>小計</span><span>{yen(subtotal)}</span></div>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:13,padding:"4px 0"}}><span>消費税（{taxRate}%）</span><span>{yen(taxAmt)}</span></div>
-          <div style={{display:"flex",justifyContent:"space-between",fontSize:15,fontWeight:700,padding:"6px 0",borderTop:`2px solid ${INV_GREEN}`,marginTop:4}}><span>合計</span><span>{yen(total)}</span></div>
+      <div style={{display:"flex",justifyContent:"flex-end",marginBottom:14}}>
+        <div style={{width:260}}>
+          <div style={{borderTop:`2px solid ${INV_GREEN}`,...exact}}/>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:13,padding:"6px 8px"}}><span>小計</span><span>{Math.round(calc.subtotal).toLocaleString()}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:13,padding:"4px 8px"}}><span>消費税 ({taxRate}%)</span><span>{Math.round(calc.tax).toLocaleString()}</span></div>
+          <div style={{display:"flex",justifyContent:"space-between",fontSize:15,fontWeight:700,padding:"6px 8px",borderBottom:`2px solid ${INV_GREEN}`,marginTop:2,...exact}}><span>合計</span><span>{Math.round(calc.total).toLocaleString()}</span></div>
         </div>
       </div>
 
       <div style={{display:"flex",justifyContent:"flex-end",marginBottom:20}}>
-        <table style={{width:240,borderCollapse:"collapse",fontSize:12}}>
+        <table style={{width:300,borderCollapse:"collapse",fontSize:12}}>
           <tbody>
-            <tr style={{borderTop:`1.5px solid ${INV_GREEN}`,borderBottom:"1px solid #ddd"}}>
+            <tr style={{borderTop:`1.5px solid ${INV_GREEN}`,borderBottom:"1px solid #ddd",...exact}}>
               <td style={{padding:"4px 4px"}}>{taxRate}%対象</td>
-              <td style={{padding:"4px 4px",textAlign:"right"}}>{yen(subtotal)}</td>
+              <td style={{padding:"4px 4px",textAlign:"right"}}>{Math.round(calc.taxable).toLocaleString()}</td>
               <td style={{padding:"4px 4px",color:"#888"}}>消費税</td>
-              <td style={{padding:"4px 4px",textAlign:"right"}}>{yen(taxAmt)}</td>
+              <td style={{padding:"4px 4px",textAlign:"right"}}>{Math.round(calc.tax).toLocaleString()}</td>
             </tr>
             <tr style={{borderBottom:"1px solid #ddd"}}>
-              <td style={{padding:"4px 4px"}}>{taxRate===8?10:8}%対象</td>
-              <td style={{padding:"4px 4px",textAlign:"right"}}>{yen(0)}</td>
+              <td style={{padding:"4px 4px"}}>{otherRate}%対象</td>
+              <td style={{padding:"4px 4px",textAlign:"right"}}>0</td>
               <td style={{padding:"4px 4px",color:"#888"}}>消費税</td>
-              <td style={{padding:"4px 4px",textAlign:"right"}}>{yen(0)}</td>
+              <td style={{padding:"4px 4px",textAlign:"right"}}>0</td>
             </tr>
           </tbody>
         </table>
       </div>
 
       {(ic.bankName||ic.accountNo)&&<div style={{marginBottom:8}}>
-        <div style={{fontSize:12,fontWeight:700,color:"#333",marginBottom:2}}>振込先</div>
-        <div style={{fontSize:12,color:"#333"}}>
-          {ic.bankName} {ic.bankBranch} {ic.accountType} {ic.accountNo} {ic.accountHolder}
-        </div>
-        <div style={{fontSize:11,color:"#888",marginTop:4}}>振込手数料は御社のご負担にてお願い致します。</div>
+        <div style={{fontSize:12,color:"#333",marginBottom:2}}>振込先</div>
+        <div style={{fontSize:12,color:"#333"}}>{ic.bankName} {ic.bankBranch} {ic.accountType} {ic.accountNo} {ic.accountHolder}</div>
+        <div style={{fontSize:12,color:"#333",marginTop:8}}>振込手数料は御社のご負担にてお願い致します。</div>
       </div>}
 
-      {note&&<div style={{marginBottom:8}}>
+      {note&&<div style={{marginBottom:8,marginTop:10}}>
         <div style={{fontSize:12,fontWeight:700,color:"#333",marginBottom:2}}>備考</div>
         <div style={{fontSize:12,color:"#333",whiteSpace:"pre-wrap",lineHeight:1.7}}>{note}</div>
       </div>}
 
-      <div style={{height:3,background:INV_GREEN,marginTop:16,borderRadius:2}}/>
+      <div style={{height:3,background:INV_GREEN,marginTop:16,borderRadius:2,...exact}}/>
     </div>
   </div>;
 }
