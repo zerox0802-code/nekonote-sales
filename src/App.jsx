@@ -1675,6 +1675,17 @@ const invEndOfNextMonth=d=>{
 };
 const invNewLine=(o={})=>({id:Date.now()+Math.random(),desc:"",qty:1,unit:"式",unitPrice:0,nonTax:false,jobId:null,...o});
 
+// 案件の「依頼内容」から、見積の頭の【見積】や絵文字を外して作業内容だけにする
+const invCleanContent=c=>String(c||"").replace(/^【見積】\s*/,"").replace(/^\p{Extended_Pictographic}\uFE0F?\s*/u,"").trim();
+const invFmtYmd=e=>`${e.getFullYear()}-${String(e.getMonth()+1).padStart(2,"0")}-${String(e.getDate()).padStart(2,"0")}`;
+const invEndOfMonthAhead=(d,n)=>{const [y,m]=d.split("-").map(Number);return invFmtYmd(new Date(y,m-1+n+1,0));};
+const invAddDays=(d,n)=>{const [y,m,day]=d.split("-").map(Number);return invFmtYmd(new Date(y,m-1,day+n));};
+// PDF作成用ライブラリ（必要になったときだけ読み込む）
+const invLoadScript=src=>new Promise((res,rej)=>{const sc=document.createElement("script");sc.src=src;sc.onload=res;sc.onerror=()=>rej(new Error("load failed"));document.head.appendChild(sc);});
+const invEnsurePdfLibs=async()=>{
+  if(!window.html2canvas)await invLoadScript("https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js");
+  if(!window.jspdf)await invLoadScript("https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js");
+};
 function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,saveInvoices,showToast,consumptionTax=10}){
   const ic=invoiceCfg||DEFAULT_INVOICE_CFG;
   const [currentId,setCurrentId]=useState(null);
@@ -1698,6 +1709,7 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
   const [listFilter,setListFilter]=useState("全て");
   const [listQuery,setListQuery]=useState("");
   const [openGroups,setOpenGroups]=useState({});
+  const [pdfBusy,setPdfBusy]=useState(false);
 
   // 請求書番号の自動採番：発行日-連番（同じ日に保存済みの数+1）
   const autoNo=useMemo(()=>{
@@ -1768,7 +1780,7 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
     const picked=pickableJobs.filter(j=>pickSel.includes(j.id));
     if(!picked.length){showToast("⚠ 案件を選んでください");return;}
     appendLines(picked.map(j=>invNewLine({
-      desc:`${j.workDate?`[${j.workDate}]`:""}${j.client||""}　${j.content||""}`.trim(),
+      desc:invCleanContent(j.content),
       unitPrice:Number(j.amount)||0,jobId:j.id,
     })));
     if(!client&&picked[0].client)selectCustomer(picked[0].client);
@@ -1830,7 +1842,50 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
     setNote("");setStatus("未請求");setLines([invNewLine()]);setTaxRate(consumptionTax);
     showToast("📝 新規作成モードにしました");
   };
-  const doPrint=()=>{if(!client){showToast("⚠ 宛先を入力してください");return;}window.print();};
+  const doPrint=()=>{
+    if(!client){showToast("⚠ 宛先を入力してください");return;}
+    try{window.print();}catch{showToast("⚠ このブラウザでは印刷できません。「PDFを作成」を使ってください");}
+  };
+  // 請求書をPDFにして、共有（LINE・メール・ファイルに保存など）または保存する
+  const makePdf=async()=>{
+    if(!client){showToast("⚠ 宛先を入力してください");return;}
+    setPdfBusy(true);
+    let clone=null;
+    try{
+      await invEnsurePdfLibs();
+      const src=document.querySelector(".invoice-print-area");
+      clone=src.cloneNode(true);
+      Object.assign(clone.style,{width:"794px",maxWidth:"794px",position:"fixed",left:"-10000px",top:"0",borderRadius:"0",boxShadow:"none",margin:"0",boxSizing:"border-box",background:"#fff"});
+      document.body.appendChild(clone);
+      await Promise.all([...clone.querySelectorAll("img")].map(im=>im.complete?Promise.resolve():new Promise(r=>{im.onload=r;im.onerror=r;})));
+      const canvas=await window.html2canvas(clone,{scale:2,backgroundColor:"#ffffff",useCORS:true});
+      const {jsPDF}=window.jspdf;
+      const pdf=new jsPDF({unit:"mm",format:"a4"});
+      const pw=210,ph=297,imgH=canvas.height*pw/canvas.width;
+      const data=canvas.toDataURL("image/jpeg",0.95);
+      if(imgH<=ph){pdf.addImage(data,"JPEG",0,0,pw,imgH);}
+      else{let y=0;while(y<imgH){pdf.addImage(data,"JPEG",0,-y,pw,imgH);y+=ph;if(y<imgH)pdf.addPage();}}
+      const fileName=`請求書_${client}_${invoiceNo}.pdf`.replace(/[\\/:*?"<>|\s]+/g,"_");
+      const blob=pdf.output("blob");
+      const file=new File([blob],fileName,{type:"application/pdf"});
+      let shared=false;
+      if(navigator.canShare&&navigator.canShare({files:[file]})){
+        try{await navigator.share({files:[file],title:fileName});shared=true;showToast("✅ PDFを共有しました");}
+        catch(e){if(e&&e.name==="AbortError"){shared=true;}}
+      }
+      if(!shared){
+        const url=URL.createObjectURL(blob);
+        const a=document.createElement("a");a.href=url;a.download=fileName;document.body.appendChild(a);a.click();document.body.removeChild(a);
+        setTimeout(()=>URL.revokeObjectURL(url),10000);
+        showToast("✅ PDFを保存しました");
+      }
+    }catch(e){
+      showToast("⚠ PDFを作成できませんでした。通信を確認するか「🖨 印刷」を試してください");
+    }finally{
+      if(clone&&clone.parentNode)clone.parentNode.removeChild(clone);
+      setPdfBusy(false);
+    }
+  };
 
   // 保存済み一覧：宛名ごとにまとめる
   const groups=useMemo(()=>{
@@ -1887,7 +1942,13 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
 
         <div style={{display:"flex",gap:16}}>
           <div style={{flex:1,minWidth:0}}><FR label="発行日"><input type="date" value={issueDate} onChange={e=>setIssueDate(e.target.value)} style={{width:"100%",boxSizing:"border-box"}}/></FR></div>
-          <div style={{flex:1,minWidth:0}}><FR label={dueAuto?"支払期限（翌月末・自動）":"支払期限"}><input type="date" value={dueDate} onChange={e=>{setDueAuto(false);setDueDate(e.target.value);}} style={{width:"100%",boxSizing:"border-box"}}/></FR></div>
+          <div style={{flex:1,minWidth:0}}><FR label={dueAuto?"支払期限（翌月末・自動）":"支払期限（手動で設定）"}><input type="date" value={dueDate} onChange={e=>{setDueAuto(false);setDueDate(e.target.value);}} style={{width:"100%",boxSizing:"border-box"}}/></FR></div>
+        </div>
+        <div style={{display:"flex",gap:6,flexWrap:"wrap",marginTop:-4,marginBottom:12}}>
+          {[["翌月末",()=>invEndOfMonthAhead(issueDate,1)],["翌々月末",()=>invEndOfMonthAhead(issueDate,2)],["30日後",()=>invAddDays(issueDate,30)],["14日後",()=>invAddDays(issueDate,14)]].map(([label,fn])=>
+            <button key={label} type="button" onClick={()=>{setDueAuto(false);setDueDate(fn());}} style={{padding:"5px 10px",borderRadius:20,border:"1.5px solid #ddd",background:"#fff",fontSize:11,cursor:"pointer",color:"#666",fontWeight:600}}>{label}</button>)}
+          <button type="button" onClick={()=>{setDueAuto(false);setDueDate("");}} style={{padding:"5px 10px",borderRadius:20,border:"1.5px solid #ddd",background:"#fff",fontSize:11,cursor:"pointer",color:"#999"}}>期限なし</button>
+          {!dueAuto&&<button type="button" onClick={()=>setDueAuto(true)} style={{padding:"5px 10px",borderRadius:20,border:"1.5px solid #93c5fd",background:"#eff6ff",fontSize:11,cursor:"pointer",color:"#1e40af",fontWeight:600}}>自動（翌月末）に戻す</button>}
         </div>
         <FR label={noAuto?"請求書番号（自動）":"請求書番号"}>
           <input type="text" value={invoiceNo} onChange={e=>{setNoAuto(false);setInvoiceNo(e.target.value);}}/>
@@ -1944,8 +2005,11 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
             <button style={{...S.cancelBtn,flex:1,fontSize:12}} onClick={()=>saveInvoice(true)}>別で保存</button>
           </div>
           :<button style={{...S.saveBtn,marginBottom:8}} onClick={()=>saveInvoice(false)}>💾 宛名「{client||"未入力"}」で保存</button>}
-        <button style={{...S.cancelBtn,width:"100%"}} onClick={doPrint}>🖨 印刷してPDFで保存</button>
-        <p style={{fontSize:10,color:"#bbb",marginTop:8,textAlign:"center"}}>印刷ダイアログで「PDFに保存」を選ぶとファイルとして保存できます</p>
+        <div style={{display:"flex",gap:8}}>
+          <button style={{...S.saveBtn,flex:2,opacity:pdfBusy?0.6:1}} disabled={pdfBusy} onClick={makePdf}>{pdfBusy?"作成中…":"📄 PDFを作成（共有・保存）"}</button>
+          <button style={{...S.cancelBtn,flex:1,fontSize:12}} onClick={doPrint}>🖨 印刷</button>
+        </div>
+        <p style={{fontSize:10,color:"#bbb",marginTop:8,textAlign:"center"}}>PDFは共有画面から、LINE・メール・「ファイルに保存」などに送れます（初回はPDF用の部品を読み込むため数秒かかります）</p>
       </div>
 
       {showPicker&&<div style={S.modalBg} onClick={()=>setShowPicker(false)}>
