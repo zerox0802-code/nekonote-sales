@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from "react";
+import { useState, useEffect, useMemo, useCallback, useRef, Fragment } from "react";
 import { dbGet, dbSet } from "./firebase";
 
 const DEFAULT_PASSWORD = "nekono2024";
@@ -21,13 +21,16 @@ const GCAL_STATUS_BADGE = { "見込み":"🟣", "見積済":"🟡", "確定":"�
 const GCAL_STAFF_PREFIX = { "公文":"く", "広田":"ひ", "ねこのて":"" };
 const gcalNextDay=d=>{const dt=new Date(d+"T00:00:00");dt.setDate(dt.getDate()+1);return dt.toISOString().slice(0,10);};
 const gcalAddHour=t=>{const [h,m]=t.split(":").map(Number);const dt=new Date(2000,0,1,h,m);dt.setHours(dt.getHours()+1);return `${String(dt.getHours()).padStart(2,"0")}:${String(dt.getMinutes()).padStart(2,"0")}`;};
+let gcalAuthFailed=false; // 直近のカレンダー通信で「接続切れ・権限なし（401/403）」になったか
+const gcalFetch=async(url,opt)=>{const r=await fetch(url,opt);if(r.status===401||r.status===403)gcalAuthFailed=true;return r;};
 async function syncJobToGCal(job, token, calendarId){
+  gcalAuthFailed=false;
   if(!token||!calendarId)return job.gcalEventId||null;
   const base=`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
   const headers={Authorization:`Bearer ${token}`,"Content-Type":"application/json"};
   const shouldSync=GCAL_SYNC_STATUSES.includes(job.status)&&job.workDate;
   if(!shouldSync){
-    if(job.gcalEventId){try{await fetch(`${base}/${job.gcalEventId}`,{method:"DELETE",headers});}catch{}}
+    if(job.gcalEventId){try{await gcalFetch(`${base}/${job.gcalEventId}`,{method:"DELETE",headers});}catch{}}
     return null;
   }
   const prefix=job.staff?(GCAL_STAFF_PREFIX[job.staff]??job.staff[0]):"";
@@ -53,15 +56,15 @@ async function syncJobToGCal(job, token, calendarId){
   }
   try{
     if(job.gcalEventId){
-      const res=await fetch(`${base}/${job.gcalEventId}`,{method:"PATCH",headers,body:JSON.stringify(body)});
+      const res=await gcalFetch(`${base}/${job.gcalEventId}`,{method:"PATCH",headers,body:JSON.stringify(body)});
       if(res.ok){const data=await res.json();return data.id||job.gcalEventId;}
       if(res.status===404){
-        const res2=await fetch(base,{method:"POST",headers,body:JSON.stringify(body)});
+        const res2=await gcalFetch(base,{method:"POST",headers,body:JSON.stringify(body)});
         const data2=await res2.json();return data2.id||null;
       }
       return job.gcalEventId;
     }
-    const res=await fetch(base,{method:"POST",headers,body:JSON.stringify(body)});
+    const res=await gcalFetch(base,{method:"POST",headers,body:JSON.stringify(body)});
     const data=await res.json();
     return data.id||null;
   }catch(e){
@@ -106,6 +109,19 @@ const STATUS_COLOR = {
   "見込み":{bg:"#f3e8ff",color:"#7c3aed",border:"#c4b5fd"},
 };
 const WEEKDAYS=["日","月","火","水","木","金","土"];
+// 📅 案件リストの日付の色分け（アプリを開いた日＝今日を基準）。日本時間の端末の日付で判定する
+const ymdLocal=d=>`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+const localToday=()=>ymdLocal(new Date());
+const fmtShortDate=d=>{if(!d)return "";const [y,m,day]=d.split("-").map(Number);return `${m}/${day}(${WEEKDAYS[new Date(y,m-1,day).getDay()]})`;};
+const dayStyle=d=>{
+  if(!d)return {kind:"none",bg:"#fff",bar:"#e5e7eb",dateColor:"#999",headBg:"#f3f4f6",headColor:"#6b7280",label:"日程未定"};
+  const t=localToday();
+  const tm=new Date();tm.setDate(tm.getDate()+1);
+  if(d===t)return {kind:"today",bg:"#ffedd5",bar:"#f97316",dateColor:"#c2410c",headBg:"#f97316",headColor:"#fff",label:"今日"};
+  if(d===ymdLocal(tm))return {kind:"tomorrow",bg:"#eff6ff",bar:"#3b82f6",dateColor:"#1d4ed8",headBg:"#3b82f6",headColor:"#fff",label:"明日"};
+  if(d<t)return {kind:"past",bg:"#f5f5f5",bar:"#d1d5db",dateColor:"#9ca3af",headBg:"#e5e7eb",headColor:"#6b7280",label:""};
+  return {kind:"future",bg:"#fff",bar:"#86efac",dateColor:"#047857",headBg:"#dcfce7",headColor:"#166534",label:""};
+};
 const toStaffObj=s=>typeof s==="string"?{name:s,taxTarget:true}:s;
 const stNames=list=>list.map(s=>toStaffObj(s).name);
 // 作業員を選ぶ画面（プルダウン）の並び順：ねこのて → 公文 → 広田 → その他（集計の列の順番には影響しない）
@@ -403,7 +419,7 @@ export default function App(){
         {tab==="stay"&&<StayTab jobs={jobs} month={month} stayProps={stayProps} staffList={staffList} stayClean={stayClean} saveStayClean={saveStayClean} stayExtra={stayExtra} saveStayExtra={saveStayExtra}/>}
         {tab==="proplist"&&<PropertyListTab props={props} stayProps={stayProps}/>}
         {tab==="cases"&&<CasesTab month={month} cases={cases} staffList={staffList} saveCases={saveCases} showToast={showToast} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cleanData={cleanData} monthCntData={monthCntData}/>}
-        {tab==="jobs"&&<JobsTab jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar}/>}
+        {tab==="jobs"&&<JobsTab jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} onGcalAuthError={()=>setGcalToken(null)}/>}
         {tab==="future"&&<FutureTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast}/>}
         {tab==="estimate"&&<EstimateTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast} consumptionTax={cfg.consumptionTax??10}/>}
         {tab==="customers"&&<CustomersTab customers={customers} saveCustomers={saveCustomers} jobs={jobs} showToast={showToast}/>}
@@ -643,7 +659,7 @@ function PropertyListTab({props,stayProps}){
   </div>;
 }
 
-function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,revertCompletion,syncCompletedCase,showToast,stayProps,gcalCfg,gcalToken,connectGoogleCalendar}){
+function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,revertCompletion,syncCompletedCase,showToast,stayProps,gcalCfg,gcalToken,connectGoogleCalendar,onGcalAuthError}){
   const [view,setView]=useState("table");
   const [filterStatus,setFilterStatus]=useState("全て");
   const [showForm,setShowForm]=useState(false);
@@ -654,6 +670,11 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
   const [form,setForm]=useState(blank());
   const calMonth=listMonth||toMonth();
   const setCalMonth=m=>setListMonth(m);
+  const lt=localToday();
+  // 📅 カレンダー連携が有効なのに、未接続・接続切れのとき
+  const gcalIssue=()=>!!gcalCfg?.enabled&&(!gcalToken||gcalAuthFailed);
+  const gcalNote=()=>gcalIssue()?"（⚠カレンダー未反映・接続してください）":"";
+  const checkGcalExpired=()=>{if(gcalAuthFailed&&gcalToken&&onGcalAuthError)onGcalAuthError();};
 
   // 📅 カレンダー未登録の案件（今日以降の作業日・見込み〜完了・まだ予定IDが無いもの）
   const [bulkBusy,setBulkBusy]=useState(false);
@@ -695,6 +716,20 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
       return (b.createdAt||0)-(a.createdAt||0);
     });
   },[jobs,filterStatus,listMonth]);
+
+  // 今日以降で最初の案件（開いたときにここまで自動で移動する）
+  const anchorJob=useMemo(()=>filtered.find(j=>j.workDate&&j.workDate>=lt)||null,[filtered,lt]);
+  const anchorJobId=anchorJob?anchorJob.id:null;
+  const anchorDate=anchorJob?anchorJob.workDate:null;
+  const todayMarkerOk=!listMonth||listMonth===lt.slice(0,7);
+  const dateCounts=useMemo(()=>{const m={};filtered.forEach(j=>{const k=j.workDate||"";m[k]=(m[k]||0)+1;});return m;},[filtered]);
+  const didScroll=useRef(false);
+  useEffect(()=>{
+    if(didScroll.current||(view!=="table"&&view!=="list"))return;
+    const el=document.getElementById("jobs-today-anchor");
+    if(el){didScroll.current=true;el.scrollIntoView({block:"start"});}
+  },[filtered,view]);
+  const scrollToToday=()=>{const el=document.getElementById("jobs-today-anchor");if(el)el.scrollIntoView({behavior:"smooth",block:"start"});else showToast("今日以降の案件はありません");};
 
   const openForm=(job=null)=>{
     if(job){setForm({...blank(),...job,amount:String(job.amount||"")});setEditJob(job.id);}
@@ -739,7 +774,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
         }
       }
       await saveJobs((jobs||[]).map(j=>j.id===editJob?{...payload,id:editJob,updatedAt:now}:j));
-      showToast("✅ 更新しました");
+      checkGcalExpired();showToast(`✅ 更新しました${gcalNote()}`);
     }else{
       const nj={...payload,id:now,createdAt:now,isNew:true};
       await saveJobs([nj,...(jobs||[])]);
@@ -748,18 +783,20 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
         if(!ex)await saveCustomers([...(customers||[]),{id:now,name:form.client,type:"個人",address:form.address,phone:form.phone}]);
         else if(form.address&&!ex.address)await saveCustomers((customers||[]).map(c=>c.name===form.client?{...c,address:form.address,phone:form.phone}:c));
       }
-      showToast(form.jobType==="stay"?"✅ 宿泊清掃の予定を追加しました！":"✅ 案件を追加しました！");
+      checkGcalExpired();showToast((form.jobType==="stay"?"✅ 宿泊清掃の予定を追加しました！":"✅ 案件を追加しました！")+gcalNote());
     }
     setShowForm(false);setEditJob(null);setForm(blank());
   };
   const deleteJob=async id=>{
     if(!confirm("削除しますか？"))return;
     const job=(jobs||[]).find(j=>j.id===id);
+    gcalAuthFailed=false;
     if(gcalCfg?.enabled&&gcalToken&&job?.gcalEventId){
-      try{await fetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(gcalCfg.calendarId)}/events/${job.gcalEventId}`,{method:"DELETE",headers:{Authorization:`Bearer ${gcalToken}`}});}catch{}
+      try{await gcalFetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(gcalCfg.calendarId)}/events/${job.gcalEventId}`,{method:"DELETE",headers:{Authorization:`Bearer ${gcalToken}`}});}catch{}
     }
     await saveJobs((jobs||[]).filter(j=>j.id!==id));
-    showToast("🗑 削除しました");
+    checkGcalExpired();
+    showToast("🗑 削除しました"+(job?.gcalEventId&&gcalIssue()?"（⚠カレンダーの予定は残っています・接続して手動で削除）":""));
   };
   const changeStatus=async(job,status)=>{
     if(status==="完了"){
@@ -769,6 +806,8 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
         const eventId=await syncJobToGCal({...job,status:"完了"},gcalToken,gcalCfg.calendarId);
         await saveJobs(updated.map(j=>j.id===job.id?{...j,gcalEventId:eventId||undefined}:j));
       }
+      checkGcalExpired();
+      if(gcalIssue())showToast("✅ 完了しました（⚠カレンダー未反映・接続してください）");
       return;
     }
     let gcalEventId=job.gcalEventId;
@@ -776,7 +815,8 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
       gcalEventId=await syncJobToGCal({...job,status},gcalToken,gcalCfg.calendarId);
     }
     await saveJobs((jobs||[]).map(j=>j.id===job.id?{...j,status,isNew:false,gcalEventId:gcalEventId||undefined}:j));
-    showToast(`✅ ${status} に変更しました`);
+    checkGcalExpired();
+    showToast(`✅ ${status} に変更しました${gcalNote()}`);
   };
   const stayPropName=pid=>(stayProps||[]).find(p=>p.id===Number(pid))?.name||"";
   const locked=editJob&&form.status==="完了"&&form.jobType==="stay";
@@ -806,6 +846,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
         <button onClick={()=>setListMonth("")} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:!listMonth?"#c0392b":"#f5f5f5",color:!listMonth?"#fff":"#666"}}>全期間</button>
       </div>
       <div style={{display:"flex",gap:6,marginLeft:"auto"}}>
+        <button onClick={scrollToToday} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:"#ffedd5",borderColor:"#fdba74",color:"#c2410c",fontWeight:700}}>📍今日</button>
         <div style={{display:"flex",gap:4}}>
           <button onClick={()=>setView("list")} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:view==="list"?"#c0392b":"#f5f5f5",color:view==="list"?"#fff":"#666"}}>📋</button>
           <button onClick={()=>setView("table")} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:view==="table"?"#c0392b":"#f5f5f5",color:view==="table"?"#fff":"#666"}}>☰</button>
@@ -815,6 +856,14 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
         <button onClick={()=>openForm()} style={{...S.saveBtn,width:"auto",padding:"8px 16px",fontSize:12}}>＋ 追加</button>
       </div>
     </div>
+
+    {gcalCfg?.enabled&&!gcalToken&&<div style={{background:"#fef2f2",border:"1.5px solid #fca5a5",borderRadius:12,padding:"10px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
+      <div style={{flex:1,minWidth:180}}>
+        <div style={{fontSize:13,fontWeight:700,color:"#b91c1c"}}>⚠ Googleカレンダーに接続されていません</div>
+        <div style={{fontSize:11,color:"#dc2626",marginTop:2}}>このまま案件を追加・更新しても、カレンダーには反映されません。</div>
+      </div>
+      <button onClick={connectGoogleCalendar} style={{...S.saveBtn,width:"auto",padding:"8px 16px",fontSize:12}}>Googleに接続</button>
+    </div>}
 
     {unregistered.length>0&&<div style={{background:"#fff7ed",border:"1.5px solid #fdba74",borderRadius:12,padding:"10px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
       <div style={{flex:1,minWidth:180}}>
@@ -834,16 +883,24 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
           <th>作業日</th><th>担当</th><th>状況</th><th>支払</th>
           <th style={{textAlign:"right"}}>金額</th><th></th>
         </tr></thead>
-        <tbody>{filtered.map(job=>{
+        <tbody>{filtered.map((job,idx)=>{
           const sc=STATUS_COLOR[job.status]||STATUS_COLOR["キャンセル"];
-          return <tr key={job.id} style={{cursor:"pointer"}} onClick={()=>openForm(job)}>
-            <td style={{textAlign:"left",fontWeight:600,maxWidth:80,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>
+          const dk=dayStyle(job.workDate);
+          const prevJob=filtered[idx-1];
+          const newGroup=!prevJob||(prevJob.workDate||"")!==(job.workDate||"");
+          const isAnchor=newGroup&&job.id===anchorJobId;
+          const showMarker=isAnchor&&anchorDate!==lt&&todayMarkerOk;
+          return <Fragment key={job.id}>
+          {showMarker&&<tr id="jobs-today-anchor" style={{scrollMarginTop:8}}><td colSpan={8} style={{background:"#f97316",color:"#fff",fontWeight:700,fontSize:12,textAlign:"left",padding:"6px 10px"}}>📍 今日 {fmtShortDate(lt)}　案件なし</td></tr>}
+          {newGroup&&<tr id={isAnchor&&!showMarker?"jobs-today-anchor":undefined} style={{scrollMarginTop:8}}><td colSpan={8} style={{background:dk.headBg,color:dk.headColor,fontWeight:700,fontSize:12,textAlign:"left",padding:"6px 10px"}}>{dk.kind==="today"?"📍 ":""}{job.workDate?`${dk.label?dk.label+" ":""}${fmtShortDate(job.workDate)}`:dk.label}　<span style={{fontWeight:500,opacity:0.85}}>{dateCounts[job.workDate||""]}件</span></td></tr>}
+          <tr style={{cursor:"pointer",background:dk.bg,opacity:dk.kind==="past"?0.65:1}} onClick={()=>openForm(job)}>
+            <td style={{textAlign:"left",fontWeight:600,maxWidth:80,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",borderLeft:`4px solid ${dk.bar}`}}>
               {job.isNew&&job.status!=="完了"&&job.status!=="キャンセル"&&<span style={{background:"#e03030",color:"#fff",fontSize:9,borderRadius:4,padding:"1px 4px",marginRight:4}}>NEW</span>}
               {unregIds.has(job.id)&&<span style={{background:"#fed7aa",color:"#9a3412",fontSize:9,borderRadius:4,padding:"1px 4px",marginRight:4}}>📅未</span>}
               {job.jobType==="stay"&&"🏨 "}{job.client}
             </td>
             <td style={{textAlign:"left",color:"#666",maxWidth:90,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{job.content}</td>
-            <td style={{whiteSpace:"nowrap",fontSize:11}}>{job.workDate||"−"}</td>
+            <td style={{whiteSpace:"nowrap",fontSize:12,fontWeight:700,color:dk.dateColor}}>{job.workDate?fmtShortDate(job.workDate):"−"}</td>
             <td style={{textAlign:"center"}}><span style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:22,height:22,borderRadius:"50%",background:"#f5eeee",color:"#8b0000",fontSize:11,fontWeight:700}}>{job.staff?job.staff[0]:"?"}</span></td>
             <td><span style={{background:sc.bg,color:sc.color,border:`1px solid ${sc.border}`,borderRadius:6,padding:"2px 6px",fontSize:10,fontWeight:700,whiteSpace:"nowrap",display:"inline-block"}}>{job.status}</span></td>
             <td style={{textAlign:"center"}}>
@@ -856,7 +913,8 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
             <td onClick={e=>e.stopPropagation()}>
               {job.status==="確定"&&<button onClick={()=>changeStatus(job,"完了")} style={{background:"#dcfce7",border:"1px solid #86efac",borderRadius:6,fontSize:10,cursor:"pointer",color:"#166534",padding:"2px 6px",whiteSpace:"nowrap"}}>✅完了</button>}
             </td>
-          </tr>;
+          </tr>
+          </Fragment>;
         })}</tbody>
       </table>}
     </div>}
@@ -893,7 +951,8 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
     {view==="list"&&<div style={{display:"flex",flexDirection:"column",gap:10}}>
       {filtered.length===0?<div style={S.empty}>案件がありません</div>:filtered.map(job=>{
         const sc=STATUS_COLOR[job.status]||STATUS_COLOR["キャンセル"];
-        return <div key={job.id} style={{background:"#fff",borderRadius:14,padding:14,boxShadow:"0 2px 8px rgba(180,0,0,0.07)",borderLeft:`4px solid ${sc.border}`,position:"relative"}}>
+        const dk=dayStyle(job.workDate);
+        return <div key={job.id} id={job.id===anchorJobId?"jobs-today-anchor":undefined} style={{background:dk.kind==="past"?"#f5f5f5":dk.bg,borderRadius:14,padding:14,boxShadow:dk.kind==="today"?"0 2px 12px rgba(249,115,22,0.35)":"0 2px 8px rgba(180,0,0,0.07)",borderLeft:`6px solid ${dk.kind==="none"||dk.kind==="future"?sc.border:dk.bar}`,position:"relative",opacity:dk.kind==="past"?0.7:1,scrollMarginTop:8}}>
           {job.isNew&&job.status!=="完了"&&job.status!=="キャンセル"&&
             <span style={{position:"absolute",top:10,right:10,background:"#e03030",color:"#fff",fontSize:10,fontWeight:700,borderRadius:6,padding:"2px 6px"}}>🆕 NEW</span>}
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
@@ -904,7 +963,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
             <span style={{background:sc.bg,color:sc.color,border:`1px solid ${sc.border}`,borderRadius:8,padding:"3px 10px",fontSize:11,fontWeight:700,flexShrink:0,marginLeft:8}}>{job.status}</span>
           </div>
           <div style={{display:"flex",gap:10,flexWrap:"wrap",fontSize:11,color:"#888",marginBottom:10}}>
-            {job.workDate&&<span>📅 {job.workDate}</span>}
+            {job.workDate&&<span style={{fontWeight:700,color:dk.dateColor,fontSize:12}}>📅 {fmtShortDate(job.workDate)}{dk.label&&<span style={{marginLeft:6,background:dk.headBg,color:dk.headColor,borderRadius:6,padding:"1px 7px",fontSize:10}}>{dk.label}</span>}</span>}
             {job.staff&&<span>👤 {job.staff}</span>}
             {job.address&&<span>📍 {job.address.length>16?job.address.slice(0,16)+"…":job.address}</span>}
             {job.phone&&<a href={`tel:${job.phone}`} style={{color:"#c0392b",textDecoration:"none"}}>📞 {job.phone}</a>}
@@ -2350,7 +2409,7 @@ const S={
   closingCard:{flex:1,minWidth:110,background:"rgba(255,255,255,0.15)",borderRadius:10,padding:"10px 12px"},
   barBg:{height:8,background:"#fee",borderRadius:8,overflow:"hidden"},
   bar:{height:"100%",borderRadius:8,background:"linear-gradient(90deg,#c0392b,#e74c3c)",transition:"width .5s"},
-  toast:{position:"fixed",bottom:24,left:"50%",transform:"translateX(-50%)",background:"#7a0000",color:"#fff",borderRadius:12,padding:"12px 24px",fontSize:13,fontWeight:600,zIndex:999,animation:"toastAnim 2.5s ease forwards",whiteSpace:"nowrap",boxShadow:"0 4px 20px rgba(180,0,0,0.4)"},
+  toast:{position:"fixed",bottom:24,left:"50%",transform:"translateX(-50%)",background:"#7a0000",color:"#fff",borderRadius:12,padding:"12px 24px",fontSize:13,fontWeight:600,zIndex:999,animation:"toastAnim 2.5s ease forwards",whiteSpace:"normal",maxWidth:"88vw",textAlign:"center",boxShadow:"0 4px 20px rgba(180,0,0,0.4)"},
   modalBg:{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"flex-end",justifyContent:"center",zIndex:900},
   modal:{background:"#fff",borderRadius:"16px 16px 0 0",padding:"24px 20px",width:"100%",maxWidth:600,maxHeight:"90vh",overflowY:"auto"},
 };
