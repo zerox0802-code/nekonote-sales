@@ -1711,6 +1711,21 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
   const [listQuery,setListQuery]=useState("");
   const [openGroups,setOpenGroups]=useState({});
   const [pdfBusy,setPdfBusy]=useState(false);
+  // 画面のプレビューは「A4の幅(794px)で作って、画面の幅に合わせて縮小」して表示する（スマホでも崩れない）
+  const wrapRef=useRef(null);const paperRef=useRef(null);
+  const [prevScale,setPrevScale]=useState(1);const [paperH,setPaperH]=useState(0);
+  useEffect(()=>{
+    const upd=()=>{
+      const w=wrapRef.current?wrapRef.current.clientWidth:794;
+      if(w>0)setPrevScale(Math.min(1,w/794));
+      if(paperRef.current)setPaperH(paperRef.current.offsetHeight);
+    };
+    upd();
+    let ro=null;
+    if(typeof ResizeObserver!=="undefined"){ro=new ResizeObserver(upd);if(wrapRef.current)ro.observe(wrapRef.current);if(paperRef.current)ro.observe(paperRef.current);}
+    window.addEventListener("resize",upd);
+    return()=>{if(ro)ro.disconnect();window.removeEventListener("resize",upd);};
+  },[]);
 
   // 請求書番号の自動採番：発行日-連番（同じ日に保存済みの数+1）
   const autoNo=useMemo(()=>{
@@ -1856,7 +1871,7 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
       await invEnsurePdfLibs();
       const src=document.querySelector(".invoice-print-area");
       clone=src.cloneNode(true);
-      Object.assign(clone.style,{width:"794px",maxWidth:"794px",position:"fixed",left:"-10000px",top:"0",borderRadius:"0",boxShadow:"none",margin:"0",boxSizing:"border-box",background:"#fff"});
+      Object.assign(clone.style,{width:"794px",maxWidth:"794px",transform:"none",position:"fixed",left:"-10000px",top:"0",borderRadius:"0",boxShadow:"none",margin:"0",boxSizing:"border-box",background:"#fff"});
       document.body.appendChild(clone);
       await Promise.all([...clone.querySelectorAll("img")].map(im=>im.complete?Promise.resolve():new Promise(r=>{im.onload=r;im.onerror=r;})));
       const canvas=await window.html2canvas(clone,{scale:2,backgroundColor:"#ffffff",useCORS:true});
@@ -2102,7 +2117,8 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
     </div>
 
     {/* ───────── 印刷される請求書本体 ───────── */}
-    <div className="invoice-print-area" style={{background:"#fff",borderRadius:14,padding:"32px 28px",boxShadow:"0 2px 8px rgba(0,0,0,0.07)",color:"#222"}}>
+    <div ref={wrapRef} className="invoice-preview-wrap" style={{width:"100%",overflow:"hidden",height:paperH?Math.ceil(paperH*prevScale):"auto"}}>
+    <div ref={paperRef} className="invoice-print-area" style={{width:794,boxSizing:"border-box",transformOrigin:"top left",transform:`scale(${prevScale})`,background:"#fff",borderRadius:14,padding:"32px 28px",boxShadow:"0 2px 8px rgba(0,0,0,0.07)",color:"#222"}}>
       <div style={{height:5,background:INV_GREEN,marginBottom:24,borderRadius:2,...exact}}/>
 
       <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:20}}>
@@ -2204,6 +2220,7 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
       </div>}
 
       <div style={{height:3,background:INV_GREEN,marginTop:16,borderRadius:2,...exact}}/>
+    </div>
     </div>
   </div>;
 }
@@ -2432,7 +2449,8 @@ tr:hover td{background:#fff8f8}
 @media print{
   body *{visibility:hidden}
   .invoice-print-area,.invoice-print-area *{visibility:visible}
-  .invoice-print-area{position:absolute;left:0;top:0;width:100%;padding:0;margin:0}
+  .invoice-print-area{position:absolute;left:0;top:0;width:100% !important;transform:none !important;padding:0;margin:0}
+  .invoice-preview-wrap{height:auto !important;overflow:visible !important}
   .no-print{display:none !important}
 }
 `;
