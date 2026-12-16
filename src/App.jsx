@@ -1661,7 +1661,8 @@ function ClosingTab({month,props,staffList,cleanData,monthCntData,stayProps,stay
 // ・税対象外の行（駐車場代など）／調整金の自動計算／請求書番号の自動採番
 // ・猫のロゴ印（public/stamp.png があれば表示）／案件の複数選択／請求状況の管理
 // ══════════════════════════════════════════
-const INV_STAMP_URL = "/stamp.png";
+// ロゴ印の画像。名前が違って入ってしまった場合も探す（stamp.png → stamp.png.PNG → stamp.PNG の順）
+const INV_STAMP_URLS = ["/stamp.png","/stamp.png.PNG","/stamp.PNG"];
 const INV_STATUSES = ["未請求","請求済","入金済"];
 const INV_STATUS_STYLE = {
   "未請求":{bg:"#fef9c3",color:"#854d0e",border:"#fde047"},
@@ -2127,7 +2128,7 @@ function InvoiceTab({jobs,customers,dailyProps,stayProps,invoiceCfg,invoices,sav
           </div>
         </div>
         <div style={{position:"relative",fontSize:12,color:"#333",lineHeight:1.8,minWidth:190,maxWidth:260}}>
-          <img src={INV_STAMP_URL} alt="" onError={e=>{e.currentTarget.style.display="none";}}
+          <img src={INV_STAMP_URLS[0]} data-i="0" alt="" onError={e=>{const t=e.currentTarget;const i=Number(t.dataset.i||0)+1;if(i<INV_STAMP_URLS.length){t.dataset.i=String(i);t.src=INV_STAMP_URLS[i];}else{t.style.display="none";}}}
             style={{position:"absolute",right:0,top:0,width:64,height:64,objectFit:"contain",opacity:0.9}}/>
           <div style={{fontWeight:700,fontSize:14,paddingRight:70}}>{ic.companyName||"（屋号未設定）"}</div>
           {ic.companyRep&&<div style={{paddingRight:70}}>{ic.companyRep}</div>}
