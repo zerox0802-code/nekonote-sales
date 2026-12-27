@@ -272,7 +272,7 @@ export default function App(){
       ]);
       if(p)setProps(p); if(cl)setCleanData(cl); if(ca)setCases(ca); if(c)setCfg(c);
       if(sf)setStaffList(sf.map(toStaffObj)); if(mc)setMonthCntData(mc);
-      if(j){setJobs(j);setNewCount((j||[]).filter(x=>x.isNew&&x.status!=="完了"&&x.status!=="キャンセル").length);}
+      if(j){setJobs(j.map(x=>x.jobType==="stay"?{...x,client:(sp||[]).find(p=>p.id===Number(x.stayPropId))?.name||x.client}:x));setNewCount((j||[]).filter(x=>x.isNew&&x.status!=="完了"&&x.status!=="キャンセル").length);}
       if(cu)setCustomers(cu);
       if(sp)setStayProps(sp); if(sc)setStayClean(sc); if(smc)setStayMonthCnt(smc); if(se)setStayExtra(se);
       if(ic)setInvoiceCfg(ic);
@@ -745,7 +745,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
   const selectStayProp=pid=>{
     const id=pid?Number(pid):"";
     const sp=(stayProps||[]).find(p=>p.id===id);
-    setForm(f=>({...f,stayPropId:id,content:sp?`${sp.name} 清掃`:"",client:f.client||(sp?sp.name:""),amount:sp?String(sp.unitPrice||0):f.amount}));
+    setForm(f=>({...f,stayPropId:id,content:sp?`${sp.name} 清掃`:"",client:sp?sp.name:"",amount:sp?String(sp.unitPrice||0):f.amount}));
   };
   const saveJob=async()=>{
     if(form.jobType==="stay"){
@@ -760,6 +760,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
       customerId=ex?ex.id:now;
     }
     let payload={...form,customerId,amount:Number(form.amount)||0};
+    if(form.jobType==="stay")payload.client=stayPropName(form.stayPropId)||form.client;
     if(gcalCfg?.enabled&&gcalToken){
       const existing=editJob?(jobs||[]).find(j=>j.id===editJob):null;
       const eventId=await syncJobToGCal({...payload,gcalEventId:existing?.gcalEventId},gcalToken,gcalCfg.calendarId);
