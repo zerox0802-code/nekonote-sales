@@ -15,8 +15,8 @@ const GCAL_CLIENT_ID = "1096285265185-t5v60dstpgu7jkd3825vvt84qj6hq34j.apps.goog
 const GCAL_SCOPE = "https://www.googleapis.com/auth/calendar.events";
 const DEFAULT_GCAL_CFG = { enabled:false, calendarId:"34a7368e2c6ff33ae8f6727c71299a32fea4d1133b96ec98abd6a0d7d1294ddf@group.calendar.google.com" };
 // 自動でGoogleカレンダーに反映する状況。ここに無い状況（キャンセル）は削除される
-const GCAL_SYNC_STATUSES = ["見込み","見積済","確定","完了"];
-const GCAL_STATUS_BADGE = { "見込み":"🟣", "見積済":"🟡", "確定":"🔴", "完了":"🟢" };
+const GCAL_SYNC_STATUSES = ["見込み","見積済","打合せ","予定","確定","完了"];
+const GCAL_STATUS_BADGE = { "見込み":"🟣", "見積済":"🟣", "打合せ":"🟡", "予定":"🟡", "確定":"🔴", "完了":"🔴" };
 // カレンダー予定名の先頭に付く担当者の頭文字（""なら何も付けない。ここに無い担当者は名前の1文字目）
 const GCAL_STAFF_PREFIX = { "公文":"く", "広田":"ひ", "ねこのて":"" };
 const gcalNextDay=d=>{const dt=new Date(d+"T00:00:00");dt.setDate(dt.getDate()+1);return dt.toISOString().slice(0,10);};
@@ -125,8 +125,10 @@ const DEFAULT_INVOICE_CFG = {
   companyName:"", companyRep:"", companyPostal:"", companyAddress:"", companyPhone:"", companyEmail:"", registNo:"",
   bankName:"", bankBranch:"", accountType:"普通", accountNo:"", accountHolder:"",
 };
-const STATUS_LIST = ["見込み","見積済","確定","完了","キャンセル"];
+const STATUS_LIST = ["見込み","見積済","打合せ","予定","確定","完了","キャンセル"];
 const STATUS_COLOR = {
+  "打合せ":{bg:"#fef08a",color:"#713f12",border:"#eab308"},
+  "予定":  {bg:"#fefce8",color:"#854d0e",border:"#fde047"},
   "見積済":{bg:"#fef9c3",color:"#854d0e",border:"#fde047"},
   "確定": {bg:"#dbeafe",color:"#1e40af",border:"#93c5fd"},
   "完了": {bg:"#dcfce7",color:"#166534",border:"#86efac"},
