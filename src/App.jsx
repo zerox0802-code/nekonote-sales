@@ -1047,9 +1047,9 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
           <FR label="依頼内容"><input type="text" value={form.content} onChange={e=>setForm({...form,content:e.target.value})} placeholder="ゴキブリ駆除・掃除"/></FR>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",columnGap:16,rowGap:0}}>
             <div style={{gridColumn:"1 / -1"}}><WorkDates key={editJob||"new"} dates={jobDates(form)} onChange={a=>setForm(f=>({...f,workDates:a.length>1?a:[],workDate:a[a.length-1]||""}))}/></div>
-            <FR label="担当"><select value={form.staff} onChange={e=>setForm({...form,staff:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}>{names.map(n=><option key={n}>{n}</option>)}</select></FR>
             <FR label="開始時刻"><input type="time" value={form.startTime||""} onChange={e=>setForm({...form,startTime:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}/></FR>
             <FR label="終了時刻"><input type="time" value={form.endTime||""} onChange={e=>setForm({...form,endTime:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}/></FR>
+            <div style={{gridColumn:"1 / -1"}}><FR label="担当"><select value={form.staff} onChange={e=>setForm({...form,staff:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}>{names.map(n=><option key={n}>{n}</option>)}</select></FR></div>
             <FR label="状況"><select value={form.status} onChange={e=>setForm({...form,status:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}>{STATUS_LIST.map(s=><option key={s}>{s}</option>)}</select></FR>
             <FR label="支払"><select value={form.payment} onChange={e=>setForm({...form,payment:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}><option>振込</option><option>現金</option></select></FR>
           </div>
@@ -2576,6 +2576,8 @@ table.s-stay td:nth-child(6)::before{content:"顧客"}
 table.s-stay td:nth-child(7)::before{content:""}
 html,body{overflow-x:hidden}
 input,select,textarea{min-width:0;max-width:100%}
+input[type=date],input[type=time]{-webkit-appearance:none;appearance:none;display:block;width:100%;min-width:0;height:38px;border:1.5px solid #e0d0d0;border-radius:8px;padding:7px 10px;background:#fff;font-size:13px;color:#333;text-align:left}
+input::-webkit-date-and-time-value{text-align:left}
 @keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 @keyframes rise{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:translateY(0)}}
 @keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-8px)}40%{transform:translateX(8px)}60%{transform:translateX(-5px)}80%{transform:translateX(5px)}}
