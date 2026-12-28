@@ -23,7 +23,32 @@ const gcalNextDay=d=>{const dt=new Date(d+"T00:00:00");dt.setDate(dt.getDate()+1
 const gcalAddHour=t=>{const [h,m]=t.split(":").map(Number);const dt=new Date(2000,0,1,h,m);dt.setHours(dt.getHours()+1);return `${String(dt.getHours()).padStart(2,"0")}:${String(dt.getMinutes()).padStart(2,"0")}`;};
 let gcalAuthFailed=false; // 直近のカレンダー通信で「接続切れ・権限なし（401/403）」になったか
 const gcalFetch=async(url,opt)=>{const r=await fetch(url,opt);if(r.status===401||r.status===403)gcalAuthFailed=true;return r;};
-async function syncJobToGCal(job, token, calendarId){
+// 複数日の案件：workDates に全日、workDate には最後の日（売上はこの日の月）
+const jobDates=j=>j.workDates?.length?j.workDates:j.workDate?[j.workDate]:[];
+const expandJobs=list=>list.flatMap(j=>{const d=jobDates(j);return d.length>1?d.map((x,i)=>({...j,workDate:x,_n:`${i+1}/${d.length}`,_last:i===d.length-1})):[j];});
+// カレンダーは1日1件。複数日のIDは "m:{日付:予定ID}" の形で gcalEventId に保存する
+async function syncJobToGCal(job,token,calendarId){
+  if(!token||!calendarId)return job.gcalEventId||null;
+  const old=String(job.gcalEventId||""),multi=old.startsWith("m:"),dates=jobDates(job);
+  if(dates.length<2&&!multi)return syncOne(job,token,calendarId);
+  const map=multi?JSON.parse(old.slice(2)):{};
+  if(old&&!multi)map[dates[0]]=old;
+  const next={};let failed=false;
+  for(const [d,id] of Object.entries(map)){
+    if(dates.includes(d))continue;
+    await syncOne({...job,status:"キャンセル",gcalEventId:id},token,calendarId);
+    if(gcalAuthFailed){failed=true;next[d]=id;}
+  }
+  for(let i=0;i<dates.length;i++){
+    const d=dates[i];
+    const id=await syncOne({...job,workDate:d,gcalEventId:map[d],content:`${job.content||job.client}${dates.length>1?` ${i+1}/${dates.length}`:""}`},token,calendarId);
+    failed=failed||gcalAuthFailed;
+    if(id)next[d]=id;
+  }
+  gcalAuthFailed=failed;
+  return Object.keys(next).length?"m:"+JSON.stringify(next):null;
+}
+async function syncOne(job, token, calendarId){
   gcalAuthFailed=false;
   if(!token||!calendarId)return job.gcalEventId||null;
   const base=`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendarId)}/events`;
@@ -705,7 +730,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
   };
 
   const filtered=useMemo(()=>{
-    let r=(jobs||[]).filter(j=>{
+    let r=expandJobs(jobs||[]).filter(j=>{
       if(!j.workDate)return true;
       if(listMonth)return j.workDate.startsWith(listMonth);
       return true;
@@ -734,6 +759,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
   const scrollToToday=()=>{const el=document.getElementById("jobs-today-anchor");if(el)el.scrollIntoView({behavior:"smooth",block:"start"});else showToast("今日以降の案件はありません");};
 
   const openForm=(job=null)=>{
+    if(job)job=(jobs||[]).find(x=>x.id===job.id)||job;
     if(job){setForm({...blank(),...job,amount:String(job.amount||"")});setEditJob(job.id);}
     else{setForm(blank());setEditJob(null);}
     setShowForm(true);
@@ -760,6 +786,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
       customerId=ex?ex.id:now;
     }
     let payload={...form,customerId,amount:Number(form.amount)||0};
+    if(form.jobType==="stay")payload.workDates=[];
     if(form.jobType==="stay")payload.client=stayPropName(form.stayPropId)||form.client;
     if(gcalCfg?.enabled&&gcalToken){
       const existing=editJob?(jobs||[]).find(j=>j.id===editJob):null;
@@ -794,14 +821,13 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
     if(!confirm("削除しますか？"))return;
     const job=(jobs||[]).find(j=>j.id===id);
     gcalAuthFailed=false;
-    if(gcalCfg?.enabled&&gcalToken&&job?.gcalEventId){
-      try{await gcalFetch(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(gcalCfg.calendarId)}/events/${job.gcalEventId}`,{method:"DELETE",headers:{Authorization:`Bearer ${gcalToken}`}});}catch{}
-    }
+    if(gcalCfg?.enabled&&gcalToken&&job?.gcalEventId)await syncJobToGCal({...job,status:"キャンセル"},gcalToken,gcalCfg.calendarId);
     await saveJobs((jobs||[]).filter(j=>j.id!==id));
     checkGcalExpired();
     showToast("🗑 削除しました"+(job?.gcalEventId&&gcalIssue()?"（⚠カレンダーの予定は残っています・接続して手動で削除）":""));
   };
-  const changeStatus=async(job,status)=>{
+  const changeStatus=async(row,status)=>{
+    const job=(jobs||[]).find(x=>x.id===row.id)||row;
     if(status==="完了"){
       const updated=await completeJob({...job,amount:Number(job.amount)||0});
       if(!updated)return; // 金額未入力・物件未選択などで拒否された場合は何もしない
@@ -826,7 +852,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
 
   const byClient=useMemo(()=>{
     const map={};
-    filtered.forEach(j=>{
+    filtered.filter((j,i)=>filtered.findIndex(x=>x.id===j.id)===i).forEach(j=>{
       const key=j.client||"（依頼者未設定）";
       if(!map[key])map[key]=[];
       map[key].push(j);
@@ -876,7 +902,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
       <button onClick={bulkRegister} disabled={bulkBusy} style={{...S.saveBtn,width:"auto",padding:"8px 16px",fontSize:12,opacity:bulkBusy?0.6:1}}>{bulkBusy?"登録中…":gcalToken?"一括登録":"Googleに接続"}</button>
     </div>}
 
-    {view==="calendar"&&<CalendarView jobs={jobs||[]} calMonth={calMonth} setCalMonth={setCalMonth} onClickJob={openForm}/>}
+    {view==="calendar"&&<CalendarView jobs={expandJobs(jobs||[])} calMonth={calMonth} setCalMonth={setCalMonth} onClickJob={openForm}/>}
     {view==="table"&&<div style={{...S.tableWrap,marginBottom:12}}>
       {filtered.length===0?<div style={S.empty}>案件がありません</div>:
       <table className="fit">
@@ -890,9 +916,9 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
           const dk=dayStyle(job.workDate);
           const prevJob=filtered[idx-1];
           const newGroup=!prevJob||(prevJob.workDate||"")!==(job.workDate||"");
-          const isAnchor=newGroup&&job.id===anchorJobId;
+          const isAnchor=newGroup&&job.id===anchorJobId&&job.workDate===anchorDate;
           const showMarker=isAnchor&&anchorDate!==lt&&todayMarkerOk;
-          return <Fragment key={job.id}>
+          return <Fragment key={job.id+job.workDate}>
           {showMarker&&<tr id="jobs-today-anchor" style={{scrollMarginTop:8}}><td colSpan={7} style={{background:"#f97316",color:"#fff",fontWeight:700,fontSize:12,textAlign:"left",padding:"6px 10px"}}>📍 今日 {fmtShortDate(lt)}　案件なし</td></tr>}
           {newGroup&&<tr id={isAnchor&&!showMarker?"jobs-today-anchor":undefined} style={{scrollMarginTop:8}}><td colSpan={7} style={{background:dk.headBg,color:dk.headColor,fontWeight:700,fontSize:12,textAlign:"left",padding:"6px 10px"}}>{dk.kind==="today"?"📍 ":""}{job.workDate?`${dk.label?dk.label+" ":""}${fmtShortDate(job.workDate)}`:dk.label}　<span style={{fontWeight:500,opacity:0.85}}>{dateCounts[job.workDate||""]}件</span></td></tr>}
           <tr style={{cursor:"pointer",background:dk.bg,opacity:dk.kind==="past"?0.65:1}} onClick={()=>openForm(job)}>
@@ -901,7 +927,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
               {unregIds.has(job.id)&&<span style={{background:"#fed7aa",color:"#9a3412",fontSize:9,borderRadius:4,padding:"1px 4px",marginRight:4}}>📅未</span>}
               {job.jobType==="stay"&&"🏨 "}{job.client}
             </td>
-            <td style={{textAlign:"left",color:"#666",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{job.content}</td>
+            <td style={{textAlign:"left",color:"#666",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{job._n&&<b>{job._n} </b>}{job.content}</td>
             <td style={{textAlign:"center"}}><span style={{display:"inline-flex",alignItems:"center",justifyContent:"center",width:22,height:22,borderRadius:"50%",background:"#f5eeee",color:"#8b0000",fontSize:11,fontWeight:700}}>{job.staff?job.staff[0]:"?"}</span></td>
             <td><span style={{background:sc.bg,color:sc.color,border:`1px solid ${sc.border}`,borderRadius:6,padding:"1px 2px",fontSize:9,fontWeight:700,whiteSpace:"nowrap",display:"inline-block"}}>{job.status.slice(0,3)}</span></td>
             <td style={{textAlign:"center"}}>
@@ -912,7 +938,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
             </td>
             <td style={{textAlign:"right",fontWeight:600,color:"#2d6a4f"}}>{job.amount>0?yen(job.amount):"−"}</td>
             <td onClick={e=>e.stopPropagation()}>
-              {job.status==="確定"&&<button onClick={()=>changeStatus(job,"完了")} style={{background:"#dcfce7",border:"1px solid #86efac",borderRadius:6,fontSize:10,cursor:"pointer",color:"#166534",padding:"2px 3px"}}>✅</button>}
+              {job.status==="確定"&&(!job._n||job._last)&&<button onClick={()=>changeStatus(job,"完了")} style={{background:"#dcfce7",border:"1px solid #86efac",borderRadius:6,fontSize:10,cursor:"pointer",color:"#166534",padding:"2px 3px"}}>✅</button>}
             </td>
           </tr>
           </Fragment>;
@@ -931,7 +957,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
               {clientTotal>0&&<span style={{color:"#2d6a4f",fontWeight:700}}>{yen(clientTotal)}</span>}
             </div>
           </div>
-          <div style={S.tableWrap}><table>
+          <div style={S.tableWrap}><table className="fit f-client">
             <thead><tr>
               <th style={{textAlign:"left"}}>内容</th><th>作業日</th><th>状況</th><th style={{textAlign:"right"}}>金額</th>
             </tr></thead>
@@ -953,13 +979,13 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
       {filtered.length===0?<div style={S.empty}>案件がありません</div>:filtered.map(job=>{
         const sc=STATUS_COLOR[job.status]||STATUS_COLOR["キャンセル"];
         const dk=dayStyle(job.workDate);
-        return <div key={job.id} id={job.id===anchorJobId?"jobs-today-anchor":undefined} style={{background:dk.kind==="past"?"#f5f5f5":dk.bg,borderRadius:14,padding:14,boxShadow:dk.kind==="today"?"0 2px 12px rgba(249,115,22,0.35)":"0 2px 8px rgba(180,0,0,0.07)",borderLeft:`6px solid ${dk.kind==="none"||dk.kind==="future"?sc.border:dk.bar}`,position:"relative",opacity:dk.kind==="past"?0.7:1,scrollMarginTop:8}}>
+        return <div key={job.id+job.workDate} id={job.id===anchorJobId&&job.workDate===anchorDate?"jobs-today-anchor":undefined} style={{background:dk.kind==="past"?"#f5f5f5":dk.bg,borderRadius:14,padding:14,boxShadow:dk.kind==="today"?"0 2px 12px rgba(249,115,22,0.35)":"0 2px 8px rgba(180,0,0,0.07)",borderLeft:`6px solid ${dk.kind==="none"||dk.kind==="future"?sc.border:dk.bar}`,position:"relative",opacity:dk.kind==="past"?0.7:1,scrollMarginTop:8}}>
           {job.isNew&&job.status!=="完了"&&job.status!=="キャンセル"&&
             <span style={{position:"absolute",top:10,right:10,background:"#e03030",color:"#fff",fontSize:10,fontWeight:700,borderRadius:6,padding:"2px 6px"}}>🆕 NEW</span>}
           <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
             <div>
               <div style={{fontWeight:700,fontSize:14}}>{job.jobType==="stay"&&"🏨 "}{job.client}</div>
-              <div style={{fontSize:12,color:"#666",marginTop:2}}>{job.content}</div>
+              <div style={{fontSize:12,color:"#666",marginTop:2}}>{job._n&&<b>{job._n} </b>}{job.content}</div>
             </div>
             <span style={{background:sc.bg,color:sc.color,border:`1px solid ${sc.border}`,borderRadius:8,padding:"3px 10px",fontSize:11,fontWeight:700,flexShrink:0,marginLeft:8}}>{job.status}</span>
           </div>
@@ -974,7 +1000,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
           <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
             <button onClick={()=>openForm(job)} style={{...S.cancelBtn,padding:"6px 12px",fontSize:11,flex:1}}>✏️ 編集</button>
             {job.status==="見積済"&&<button onClick={()=>changeStatus(job,"確定")} style={{flex:1,padding:"6px 0",background:"#dbeafe",border:"1.5px solid #93c5fd",borderRadius:8,fontSize:11,cursor:"pointer",color:"#1e40af",fontWeight:700}}>📋 確定にする</button>}
-            {job.status==="確定"&&<button onClick={()=>changeStatus(job,"完了")} style={{flex:1,padding:"6px 0",background:"#dcfce7",border:"1.5px solid #86efac",borderRadius:8,fontSize:11,cursor:"pointer",color:"#166534",fontWeight:700}}>{job.jobType==="stay"?"✅ 完了→回数反映":"✅ 完了→売上反映"}</button>}
+            {job.status==="確定"&&(!job._n||job._last)&&<button onClick={()=>changeStatus(job,"完了")} style={{flex:1,padding:"6px 0",background:"#dcfce7",border:"1.5px solid #86efac",borderRadius:8,fontSize:11,cursor:"pointer",color:"#166534",fontWeight:700}}>{job.jobType==="stay"?"✅ 完了→回数反映":"✅ 完了→売上反映"}</button>}
             {job.status==="完了"&&<div style={{flex:1,padding:"6px 0",background:"#f0fdf4",border:"1.5px solid #86efac",borderRadius:8,fontSize:11,color:"#166534",fontWeight:700,textAlign:"center"}}>{job.jobType==="stay"?"🏨 回数反映済":"💰 売上反映済"}</div>}
             <button onClick={()=>deleteJob(job.id)} style={{padding:"6px 10px",background:"none",border:"1.5px solid #eee",borderRadius:8,fontSize:11,cursor:"pointer",color:"#ccc"}}>✕</button>
           </div>
@@ -1020,7 +1046,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
           </FR>
           <FR label="依頼内容"><input type="text" value={form.content} onChange={e=>setForm({...form,content:e.target.value})} placeholder="ゴキブリ駆除・掃除"/></FR>
           <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",columnGap:16,rowGap:0}}>
-            <FR label="作業日"><input type="date" value={form.workDate} onChange={e=>setForm({...form,workDate:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}/></FR>
+            <div style={{gridColumn:"1 / -1"}}><WorkDates key={editJob||"new"} dates={jobDates(form)} onChange={a=>setForm(f=>({...f,workDates:a.length>1?a:[],workDate:a[a.length-1]||""}))}/></div>
             <FR label="担当"><select value={form.staff} onChange={e=>setForm({...form,staff:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}>{names.map(n=><option key={n}>{n}</option>)}</select></FR>
             <FR label="開始時刻"><input type="time" value={form.startTime||""} onChange={e=>setForm({...form,startTime:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}/></FR>
             <FR label="終了時刻"><input type="time" value={form.endTime||""} onChange={e=>setForm({...form,endTime:e.target.value})} style={{width:"100%",boxSizing:"border-box"}}/></FR>
@@ -1040,6 +1066,31 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
       </div>
     </div>}
   </div>;
+}
+
+function WorkDates({dates,onChange}){
+  const [open,setOpen]=useState(dates.length>1);
+  const [from,setFrom]=useState("");const [to,setTo]=useState("");
+  const box={width:"100%",minWidth:0};
+  if(!open)return <FR label="作業日"><input type="date" value={dates[0]||""} onChange={e=>onChange(e.target.value?[e.target.value]:[])} style={box}/>
+    <button type="button" onClick={()=>setOpen(true)} style={{background:"none",border:"none",color:"#1e40af",fontSize:12,marginTop:6,cursor:"pointer"}}>＋ 複数の日・期間にする</button></FR>;
+  const add=()=>{
+    if(!from)return;
+    const set=new Set(dates);const d=new Date(from+"T00:00:00");const end=to&&to>from?to:from;
+    for(let i=0;i<62&&ymdLocal(d)<=end;i++){set.add(ymdLocal(d));d.setDate(d.getDate()+1);}
+    onChange([...set].sort());setFrom("");setTo("");
+  };
+  return <FR label={`作業日（${dates.length}日）`}>
+    <div style={{display:"flex",gap:6,flexWrap:"wrap",marginBottom:8}}>
+      {dates.map(d=><button type="button" key={d} onClick={()=>onChange(dates.filter(x=>x!==d))} style={{background:"#eff6ff",border:"1px solid #93c5fd",borderRadius:14,padding:"4px 10px",fontSize:12,color:"#1e40af"}}>{fmtShortDate(d)} ✕</button>)}
+    </div>
+    <div style={{display:"flex",gap:4,alignItems:"center"}}>
+      <input type="date" value={from} onChange={e=>setFrom(e.target.value)} style={box}/>〜
+      <input type="date" value={to} onChange={e=>setTo(e.target.value)} style={box}/>
+      <button type="button" onClick={add} style={{...S.cancelBtn,padding:"8px 10px",whiteSpace:"nowrap"}}>追加</button>
+    </div>
+    <div style={{fontSize:10,color:"#999",marginTop:4}}>1日だけ足すときは左の欄のみ。連続なら終了日（右）も入れます（最大62日）。</div>
+  </FR>;
 }
 
 function FutureTab({jobs,saveJobs,staffList,setTab,showToast}){
@@ -1090,7 +1141,7 @@ function FutureTab({jobs,saveJobs,staffList,setTab,showToast}){
           <span style={{background:"#f5eeee",color:"#888",borderRadius:10,padding:"1px 8px",fontSize:11}}>{mJobs.length}件</span>
         </div>
         <div style={{...S.tableWrap}}>
-          <table>
+          <table className="fit f-future">
             <thead><tr>
               <th style={{textAlign:"left"}}>依頼者</th><th style={{textAlign:"left"}}>内容</th>
               <th>作業日</th><th>担当</th><th>状況</th><th style={{textAlign:"right"}}>金額</th><th></th>
@@ -1484,7 +1535,7 @@ function CasesTab({month,cases,staffList,saveCases,showToast,customers,dailyProp
       <div style={S.sTitle}>🏢 顧客別集計（{month}）</div>
       <p style={{fontSize:11,color:"#aaa",marginTop:-6,marginBottom:10}}>顧客に連携された通常案件・日常清掃・宿泊清掃（民泊＋マンスリー合算）の合計です。請求額・入金額の突合にご利用ください。</p>
       {custTotals.length===0?<div style={{textAlign:"center",color:"#ccc",padding:"14px 0",fontSize:12}}>この月は顧客連携済みの売上がありません<br/><span style={{fontSize:11}}>案件の依頼者欄で顧客を選択、または物件マスタで顧客を紐付けると集計されます</span></div>:
-      <div style={S.tableWrap}><table>
+      <div style={S.tableWrap}><table className="fit f-cust">
         <thead><tr>
           <th style={{textAlign:"left"}}>顧客名</th><th>種別</th>
           <th style={{textAlign:"right"}}>通常案件</th><th style={{textAlign:"right"}}>日常清掃</th><th style={{textAlign:"right"}}>宿泊清掃</th><th style={{textAlign:"right"}}>合計</th>
@@ -2327,7 +2378,7 @@ function CfgTab({props,saveProps,staffList,saveStaff,cfg,saveCfg,password,savePa
     <div style={{...S.card,marginBottom:12}}>
       <div style={S.sTitle}>🏠 物件マスタ（日常清掃）</div>
       <p style={{fontSize:11,color:"#aaa",marginBottom:10}}>月ごとの回数は日常清掃タブで変更できます。顧客を紐付けると「📋売上」タブの顧客別集計に含まれます。</p>
-      <div style={S.tableWrap}><table>
+      <div style={S.tableWrap}><table className="stack s-daily">
         <thead><tr>
           <th style={{textAlign:"left",minWidth:110}}>物件名</th>
           <th style={{minWidth:80}}>月額(円)</th>
@@ -2362,7 +2413,7 @@ function CfgTab({props,saveProps,staffList,saveStaff,cfg,saveCfg,password,savePa
       <p style={{fontSize:11,color:"#aaa",marginBottom:10}}>民泊・マンスリーの物件を登録します。1回単価×回数で売上計算します。顧客を紐付けると「📋売上」タブの顧客別集計（民泊＋マンスリー合算）に含まれます。</p>
       {lStayProps.length===0
         ?<div style={{textAlign:"center",color:"#ccc",padding:"20px 0",fontSize:13}}>物件がありません。「＋ 物件を追加」から登録してください</div>
-        :<div style={S.tableWrap}><table>
+        :<div style={S.tableWrap}><table className="stack s-stay">
           <thead><tr>
             <th style={{textAlign:"left",minWidth:110}}>物件名</th>
             <th style={{minWidth:60}}>種別</th>
@@ -2489,6 +2540,42 @@ table.fit th,table.fit td{padding:5px 1px;font-size:10px;overflow:hidden;word-br
 th{background:#fff5f5;font-size:11px;font-weight:700;color:#c44;padding:8px 6px;text-align:center;white-space:nowrap;position:sticky;top:0;z-index:2;border-bottom:2px solid #fcc}
 td{padding:7px 6px;border-bottom:1px solid #f5eeee;font-size:12px;text-align:center}
 tr:hover td{background:#fff8f8}
+table.f-client th:nth-child(2){width:70px}
+table.f-client th:nth-child(3){width:48px}
+table.f-client th:nth-child(4){width:58px}
+table.f-future th:nth-child(3){width:58px}
+table.f-future th:nth-child(4){width:26px}
+table.f-future th:nth-child(5){width:44px}
+table.f-future th:nth-child(6){width:50px}
+table.f-future th:nth-child(7){width:40px}
+table.f-cust th:nth-child(2){width:24px}
+table.f-cust th:nth-child(3){width:56px}
+table.f-cust th:nth-child(4){width:56px}
+table.f-cust th:nth-child(5){width:56px}
+table.f-cust th:nth-child(6){width:60px}
+table.stack,table.stack tbody,table.stack tr,table.stack td{display:block;width:100%}
+table.stack thead{display:none}
+table.stack tr{padding:8px 0;border-bottom:2px solid #fcc}
+table.stack td{display:flex;align-items:center;gap:8px;text-align:left;border:none;padding:3px 0}
+table.stack td::before{width:76px;flex-shrink:0;font-size:11px;color:#999}
+table.stack td>input,table.stack td>select{flex:1;width:auto !important;min-width:0 !important}
+table.s-daily td:nth-child(1)::before{content:"物件名"}
+table.s-daily td:nth-child(2)::before{content:"月額(円)"}
+table.s-daily td:nth-child(3)::before{content:"標準月回数"}
+table.s-daily td:nth-child(4)::before{content:"住所"}
+table.s-daily td:nth-child(5)::before{content:"呼出番号"}
+table.s-daily td:nth-child(6)::before{content:"備考"}
+table.s-daily td:nth-child(7)::before{content:"顧客"}
+table.s-daily td:nth-child(8)::before{content:""}
+table.s-stay td:nth-child(1)::before{content:"物件名"}
+table.s-stay td:nth-child(2)::before{content:"種別"}
+table.s-stay td:nth-child(3)::before{content:"1回単価"}
+table.s-stay td:nth-child(4)::before{content:"住所"}
+table.s-stay td:nth-child(5)::before{content:"備考"}
+table.s-stay td:nth-child(6)::before{content:"顧客"}
+table.s-stay td:nth-child(7)::before{content:""}
+html,body{overflow-x:hidden}
+input,select,textarea{min-width:0;max-width:100%}
 @keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 @keyframes rise{from{opacity:0;transform:translateY(24px)}to{opacity:1;transform:translateY(0)}}
 @keyframes shake{0%,100%{transform:translateX(0)}20%{transform:translateX(-8px)}40%{transform:translateX(8px)}60%{transform:translateX(-5px)}80%{transform:translateX(5px)}}
