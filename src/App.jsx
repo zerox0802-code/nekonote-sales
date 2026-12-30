@@ -1609,10 +1609,12 @@ function CasesTab({month,cases,staffList,saveCases,showToast,customers,dailyProp
 }
 
 // 💳 入金チェック：振込の案件・日常清掃・宿泊清掃を、月とお客様ごとにまとめる
-const PAY_START="2026-12";
+const PAY_START="2026-11";
 function PayTab({cases,customers,dailyProps,stayProps,stayClean,stayExtra,staffList,payments,savePayments,showToast}){
   const [showPaid,setShowPaid]=useState(false);
   const now=toMonth(),names=stNames(staffList);
+  const [sel,setSel]=useState("all");
+  const months=[];for(let m=PAY_START;m<=now;m=nextMo(m))months.push(m);
   const rows=[];
   for(let m=PAY_START;m<=now;m=nextMo(m)){
     const map={};
@@ -1634,7 +1636,8 @@ function PayTab({cases,customers,dailyProps,stayProps,stayClean,stayExtra,staffL
   // 入金済にした後で金額が増えた場合は、差額を未入金に出す
   const paidOf=k=>(payments||[]).filter(p=>p.k===k).reduce((a,p)=>a+p.amount,0);
   const open=rows.map(r=>({...r,rest:r.amount-paidOf(r.key)})).filter(r=>r.rest>0);
-  const late=open.filter(r=>r.month<now),current=open.filter(r=>r.month===now);
+  const view=open.filter(r=>sel==="all"||r.month===sel);
+  const late=view.filter(r=>r.month<now),current=view.filter(r=>r.month===now);
   const sum=a=>a.reduce((x,r)=>x+r.rest,0);
   const age=m=>{const [y,a]=now.split("-").map(Number),[z,b]=m.split("-").map(Number);return (y-z)*12+a-b;};
   const pay=async r=>{
@@ -1656,9 +1659,14 @@ function PayTab({cases,customers,dailyProps,stayProps,stayClean,stayExtra,staffL
   </div>;
   return <div style={{animation:"fadeUp .3s ease"}}>
     <div style={S.pills}><Pill label="前月までの未入金" val={yen(sum(late))} red/><Pill label="当月分" val={yen(sum(current))}/></div>
+    <select value={sel} onChange={e=>setSel(e.target.value)} style={{marginBottom:12}}>
+      <option value="all">すべての月</option>
+      {[...months].reverse().map(m=><option key={m} value={m}>{m.replace("-","年")}月分</option>)}
+    </select>
+    {sel!=="all"&&view.length===0&&<div style={S.empty}>この月の未入金はありません</div>}
     {late.length>0&&<><div style={{...S.sTitle,color:"#dc2626"}}>⚠ 未入金（前月まで）</div>{late.map(r=>card(r,true))}</>}
-    <div style={{...S.sTitle,marginTop:12}}>当月分（{now}）</div>
-    {current.length?current.map(r=>card(r,false)):<div style={S.empty}>当月分の未入金はありません</div>}
+    {(sel==="all"||sel===now)&&<><div style={{...S.sTitle,marginTop:12}}>当月分（{now}）</div>
+    {current.length?current.map(r=>card(r,false)):<div style={S.empty}>当月分の未入金はありません</div>}</>}
     <button onClick={()=>setShowPaid(!showPaid)} style={{...S.cancelBtn,width:"100%",marginTop:12}}>入金済の履歴（{(payments||[]).length}件）{showPaid?"▲":"▼"}</button>
     {showPaid&&(payments||[]).map((p,i)=><div key={p.k+i} style={{display:"flex",gap:8,fontSize:12,padding:"8px 4px",borderBottom:"1px solid #f5eeee",alignItems:"center"}}>
       <span style={{flex:1,minWidth:0}}>{p.name}（{p.month}分）<br/><span style={{color:"#999",fontSize:10}}>{p.date} 確認</span></span><b>{yen(p.amount)}</b>
