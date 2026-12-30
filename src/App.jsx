@@ -433,20 +433,21 @@ export default function App(){
       </div>
       <button style={S.logoutBtn} onClick={()=>setAuthed(false)}>ログアウト</button>
     </div>
-    <div style={{display:"flex",background:"#fff",borderBottom:"1px solid #fde8e8"}}>
-      {TAB_GROUPS.map(([label,keys])=>{
-        const on=curGroup[0]===label;
-        return <button key={label} onClick={()=>goTab(keys[0])} style={{flex:1,padding:"10px 4px",background:on?"#c0392b":"#fff",color:on?"#fff":"#888",border:"none",fontSize:12,fontWeight:700,cursor:"pointer"}}>
-          {label}{keys.includes("jobs")&&newCount>0?"🆕":""}
-        </button>;
-      })}
-    </div>
     <div style={S.tabs}>
       {curGroup[1].map(k=>{
         const v=tabs.find(t=>t[0]===k)[1];
         return <button key={k} style={{...S.tab,flex:1,...(tab===k?S.tabOn:{})}} onClick={()=>goTab(k)}>{v}</button>;
       })}
     </div>
+    <nav className="no-print" style={S.nav}>
+      {TAB_GROUPS.map(([label,keys])=>{
+        const on=curGroup[0]===label;
+        const [icon,...name]=Array.from(label);
+        return <button key={label} onClick={()=>goTab(keys[0])} style={{...S.navBtn,color:on?"#c0392b":"#999",fontWeight:on?700:500,borderTop:on?"3px solid #c0392b":"3px solid transparent"}}>
+          <span style={{fontSize:20}}>{icon}</span><span>{name.join("")}{keys.includes("jobs")&&newCount>0?"🆕":""}</span>
+        </button>;
+      })}
+    </nav>
     <div style={S.body}>
       {loading?<div style={S.empty}>読み込み中…</div>:<>
         {tab==="cleaning"&&<CleaningTab month={month} props={props} staffList={staffList} cleanData={cleanData} saveClean={saveClean} monthCntData={monthCntData} saveMonthCnt={saveMonthCnt} carryOver={carryOver}/>}
@@ -863,30 +864,19 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
   },[filtered]);
 
   return <div style={{animation:"fadeUp .3s ease"}}>
-    <div style={{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap",alignItems:"center"}}>
-      <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
-        {["全て",...STATUS_LIST].map(s=>(
-          <button key={s} onClick={()=>setFilterStatus(s)} style={{
-            padding:"5px 12px",borderRadius:20,border:"1.5px solid",fontSize:11,cursor:"pointer",fontWeight:600,
-            background:filterStatus===s?"#c0392b":"#fff",color:filterStatus===s?"#fff":"#888",borderColor:filterStatus===s?"#c0392b":"#ddd"
-          }}>{s}</button>
-        ))}
-      </div>
-      <div style={{display:"flex",gap:6,alignItems:"center"}}>
-        <input type="month" value={listMonth} onChange={e=>setListMonth(e.target.value)} style={{width:132,padding:"5px 8px",fontSize:12}}/>
-        <button onClick={()=>setListMonth("")} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:!listMonth?"#c0392b":"#f5f5f5",color:!listMonth?"#fff":"#666"}}>全期間</button>
-      </div>
-      <div style={{display:"flex",gap:6,marginLeft:"auto"}}>
-        <button onClick={scrollToToday} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:"#ffedd5",borderColor:"#fdba74",color:"#c2410c",fontWeight:700}}>📍今日</button>
-        <div style={{display:"flex",gap:4}}>
-          <button onClick={()=>setView("list")} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:view==="list"?"#c0392b":"#f5f5f5",color:view==="list"?"#fff":"#666"}}>📋</button>
-          <button onClick={()=>setView("table")} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:view==="table"?"#c0392b":"#f5f5f5",color:view==="table"?"#fff":"#666"}}>☰</button>
-          <button onClick={()=>setView("client")} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:view==="client"?"#c0392b":"#f5f5f5",color:view==="client"?"#fff":"#666"}}>👤</button>
-          <button onClick={()=>setView("calendar")} style={{...S.cancelBtn,padding:"6px 10px",fontSize:11,background:view==="calendar"?"#c0392b":"#f5f5f5",color:view==="calendar"?"#fff":"#666"}}>📅</button>
-        </div>
-        <button onClick={()=>openForm()} style={{...S.saveBtn,width:"auto",padding:"8px 16px",fontSize:12}}>＋ 追加</button>
-      </div>
+    <div style={{display:"flex",gap:6,marginBottom:8}}>
+      <select value={filterStatus} onChange={e=>setFilterStatus(e.target.value)} style={{flex:1}}>
+        {["全て",...STATUS_LIST].map(x=><option key={x} value={x}>{x==="全て"?"すべての状況":x}</option>)}
+      </select>
+      <input type="month" value={listMonth} onChange={e=>setListMonth(e.target.value)} style={{width:118,fontSize:12,border:"1.5px solid #e0d0d0",borderRadius:8,background:"#fff",height:36}}/>
+      <button onClick={()=>setListMonth("")} style={{...S.chip,...(!listMonth?S.chipOn:{})}}>全期間</button>
+      <button onClick={scrollToToday} style={{...S.chip,background:"#ffedd5",color:"#c2410c",borderColor:"#fdba74"}}>今日</button>
     </div>
+    <div style={{display:"flex",background:"#f1e9e6",borderRadius:10,padding:3,marginBottom:12}}>
+      {[["table","一覧"],["list","カード"],["client","顧客"],["calendar","カレンダー"]].map(([k,label])=>
+        <button key={k} onClick={()=>setView(k)} style={{flex:1,border:"none",borderRadius:8,padding:"7px 0",fontSize:12,cursor:"pointer",background:view===k?"#fff":"transparent",color:view===k?"#c0392b":"#777",fontWeight:view===k?700:500}}>{label}</button>)}
+    </div>
+    {!showForm&&<button className="no-print" onClick={()=>openForm()} aria-label="案件を追加" style={S.fab}>＋</button>}
 
     {gcalCfg?.enabled&&!gcalToken&&<div style={{background:"#fef2f2",border:"1.5px solid #fca5a5",borderRadius:12,padding:"10px 14px",marginBottom:12,display:"flex",alignItems:"center",gap:10,flexWrap:"wrap"}}>
       <div style={{flex:1,minWidth:180}}>
@@ -2608,13 +2598,18 @@ const S={
   loginInput:{width:"100%",padding:"12px 16px",borderRadius:10,border:"1.5px solid #441111",background:"rgba(80,20,20,0.5)",color:"#fff",fontSize:15,outline:"none",textAlign:"center",letterSpacing:4},
   loginBtn:{width:"100%",padding:"13px 0",background:"linear-gradient(135deg,#a00,#e03)",color:"#fff",border:"none",borderRadius:10,fontSize:15,fontWeight:700,cursor:"pointer",marginTop:4},
   app:{minHeight:"100vh",background:"#fdf8f5"},
-  header:{background:"linear-gradient(135deg,#7a0000,#c0392b)",color:"#fff",padding:"12px 16px",display:"flex",alignItems:"center",gap:8},
+  header:{background:"linear-gradient(135deg,#7a0000,#c0392b)",color:"#fff",padding:"8px 12px",display:"flex",alignItems:"center",gap:8},
   hTitle:{fontWeight:700,fontSize:15,color:"#fff"},hSub:{fontSize:10,color:"rgba(255,255,255,0.6)"},
   logoutBtn:{background:"rgba(255,255,255,0.15)",border:"none",color:"rgba(255,255,255,0.7)",borderRadius:8,padding:"5px 12px",fontSize:11,cursor:"pointer"},
   tabs:{display:"flex",background:"#fff",borderBottom:"2px solid #fde8e8",overflowX:"auto"},
-  tab:{padding:"10px 8px",background:"none",border:"none",fontSize:10,color:"#bbb",cursor:"pointer",fontWeight:500,whiteSpace:"nowrap",flexShrink:0},
+  tab:{padding:"10px 8px",background:"none",border:"none",fontSize:12,color:"#bbb",cursor:"pointer",fontWeight:500,whiteSpace:"nowrap",flexShrink:0},
   tabOn:{color:"#c0392b",borderBottom:"3px solid #e03030",fontWeight:700,background:"#fff8f8",padding:"10px 8px"},
-  body:{padding:14,maxWidth:860,margin:"0 auto"},
+  body:{padding:"12px 12px calc(140px + env(safe-area-inset-bottom, 0px))",maxWidth:860,margin:"0 auto"},
+  nav:{position:"fixed",left:0,right:0,bottom:0,display:"flex",background:"#fff",borderTop:"1px solid #f0dede",paddingBottom:"env(safe-area-inset-bottom, 0px)",zIndex:800},
+  navBtn:{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:2,padding:"6px 0 8px",background:"none",border:"none",fontSize:11,cursor:"pointer"},
+  fab:{position:"fixed",right:16,bottom:"calc(76px + env(safe-area-inset-bottom, 0px))",width:56,height:56,borderRadius:"50%",border:"none",background:"linear-gradient(135deg,#7a0000,#c0392b)",color:"#fff",fontSize:28,boxShadow:"0 4px 14px rgba(120,0,0,0.4)",cursor:"pointer",zIndex:801},
+  chip:{padding:"0 10px",height:36,borderRadius:8,border:"1.5px solid #ddd",background:"#fff",color:"#666",fontSize:12,fontWeight:600,whiteSpace:"nowrap",cursor:"pointer"},
+  chipOn:{background:"#c0392b",color:"#fff",borderColor:"#c0392b"},
   ctrlRow:{display:"flex",gap:10,alignItems:"center",marginBottom:12,flexWrap:"wrap"},
   pills:{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"},
   staffBar:{display:"flex",gap:8,marginBottom:12,flexWrap:"wrap"},
@@ -2638,7 +2633,7 @@ const S={
   closingCard:{flex:1,minWidth:110,background:"rgba(255,255,255,0.15)",borderRadius:10,padding:"10px 12px"},
   barBg:{height:8,background:"#fee",borderRadius:8,overflow:"hidden"},
   bar:{height:"100%",borderRadius:8,background:"linear-gradient(90deg,#c0392b,#e74c3c)",transition:"width .5s"},
-  toast:{position:"fixed",bottom:24,left:"50%",transform:"translateX(-50%)",background:"#7a0000",color:"#fff",borderRadius:12,padding:"12px 24px",fontSize:13,fontWeight:600,zIndex:999,animation:"toastAnim 2.5s ease forwards",whiteSpace:"normal",maxWidth:"88vw",textAlign:"center",boxShadow:"0 4px 20px rgba(180,0,0,0.4)"},
+  toast:{position:"fixed",bottom:84,left:"50%",transform:"translateX(-50%)",background:"#7a0000",color:"#fff",borderRadius:12,padding:"12px 24px",fontSize:13,fontWeight:600,zIndex:999,animation:"toastAnim 2.5s ease forwards",whiteSpace:"normal",maxWidth:"88vw",textAlign:"center",boxShadow:"0 4px 20px rgba(180,0,0,0.4)"},
   modalBg:{position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"flex-end",justifyContent:"center",zIndex:900},
   modal:{background:"#fff",borderRadius:"16px 16px 0 0",padding:"24px 20px",width:"100%",maxWidth:600,maxHeight:"90vh",overflowY:"auto"},
 };
