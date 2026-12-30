@@ -174,6 +174,14 @@ function dailyCnt(data,month,pid,st,mc,names){
   return Math.max(0,mc-names.filter(n=>n!==st).reduce((a,n)=>a+Number(data?.[cdKey(month,pid,n)]||0),0));
 }
 
+// その月に出す物件か。回数が入っている月は必ず出す（過去の記録は消さない）
+function propActive(p,month,data,names){
+  if(names.some(n=>Number(data?.[cdKey(month,p.id,n)]||0)>0))return true;
+  if(p.cycle==="off")return false;
+  if(p.cycle==="3"&&p.base){const [y,m]=month.split("-").map(Number),[by,bm]=p.base.split("-").map(Number);return ((y-by)*12+m-bm)%3===0;}
+  return true;
+}
+
 function calcStaffSales(fee,monthCnt,staffCounts,names){
   if(!monthCnt)return names.map(()=>0);
   const totalCnt=names.reduce((s,st)=>s+(staffCounts[st]||0),0);
@@ -396,6 +404,8 @@ export default function App(){
     saveJobs(updated);setNewCount(0);
   };
 
+  const monthProps=props.filter(p=>propActive(p,month,cleanData,stNames(staffList)));
+
   if(!authed)return <Login onLogin={()=>setAuthed(true)} password={password}/>;
 
   const tabs=[
@@ -454,16 +464,16 @@ export default function App(){
     </nav>
     <div style={S.body}>
       {loading?<div style={S.empty}>読み込み中…</div>:<>
-        {tab==="cleaning"&&<CleaningTab month={month} props={props} staffList={staffList} cleanData={cleanData} saveClean={saveClean} monthCntData={monthCntData} saveMonthCnt={saveMonthCnt} carryOver={carryOver}/>}
+        {tab==="cleaning"&&<CleaningTab month={month} props={monthProps} staffList={staffList} cleanData={cleanData} saveClean={saveClean} monthCntData={monthCntData} saveMonthCnt={saveMonthCnt} carryOver={carryOver}/>}
         {tab==="stay"&&<StayTab jobs={jobs} month={month} stayProps={stayProps} staffList={staffList} stayClean={stayClean} saveStayClean={saveStayClean} stayExtra={stayExtra} saveStayExtra={saveStayExtra}/>}
         {tab==="proplist"&&<PropertyListTab props={props} stayProps={stayProps}/>}
-        {tab==="cases"&&<CasesTab month={month} cases={cases} staffList={staffList} saveCases={saveCases} showToast={showToast} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cleanData={cleanData} monthCntData={monthCntData}/>}
-        {tab==="pay"&&<PayTab cases={cases} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} staffList={staffList} payments={payments} savePayments={savePayments} showToast={showToast}/>}
+        {tab==="cases"&&<CasesTab month={month} cases={cases} staffList={staffList} saveCases={saveCases} showToast={showToast} customers={customers} dailyProps={monthProps} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cleanData={cleanData} monthCntData={monthCntData}/>}
+        {tab==="pay"&&<PayTab cleanData={cleanData} cases={cases} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} staffList={staffList} payments={payments} savePayments={savePayments} showToast={showToast}/>}
         {tab==="jobs"&&<JobsTab jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} onGcalAuthError={()=>setGcalToken(null)}/>}
         {tab==="future"&&<FutureTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast}/>}
         {tab==="estimate"&&<EstimateTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast} consumptionTax={cfg.consumptionTax??10}/>}
         {tab==="customers"&&<CustomersTab customers={customers} saveCustomers={saveCustomers} jobs={jobs} showToast={showToast}/>}
-        {tab==="closing"&&<ClosingTab month={month} props={props} staffList={staffList} cleanData={cleanData} monthCntData={monthCntData} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cases={cases} cfg={cfg} saveCfg={saveCfg} showToast={showToast}/>}
+        {tab==="closing"&&<ClosingTab month={month} props={monthProps} staffList={staffList} cleanData={cleanData} monthCntData={monthCntData} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cases={cases} cfg={cfg} saveCfg={saveCfg} showToast={showToast}/>}
         {tab==="invoice"&&<InvoiceTab jobs={jobs} customers={customers} dailyProps={props} stayProps={stayProps} invoiceCfg={invoiceCfg} invoices={invoices} saveInvoices={saveInvoices} showToast={showToast} consumptionTax={cfg.consumptionTax??10}/>}
         {tab==="cfg"&&<CfgTab props={props} saveProps={saveProps} staffList={staffList} saveStaff={saveStaff} cfg={cfg} saveCfg={saveCfg} password={password} savePassword={savePassword} stayProps={stayProps} saveStayProps={saveStayProps} invoiceCfg={invoiceCfg} saveInvoiceCfg={saveInvoiceCfg} showToast={showToast} customers={customers} gcalCfg={gcalCfg} saveGcalCfg={saveGcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} disconnectGoogleCalendar={disconnectGoogleCalendar}/>}
       </>}
@@ -1610,7 +1620,7 @@ function CasesTab({month,cases,staffList,saveCases,showToast,customers,dailyProp
 
 // 💳 入金チェック：振込の案件・日常清掃・宿泊清掃を、月とお客様ごとにまとめる
 const PAY_START="2026-11";
-function PayTab({cases,customers,dailyProps,stayProps,stayClean,stayExtra,staffList,payments,savePayments,showToast}){
+function PayTab({cleanData,cases,customers,dailyProps,stayProps,stayClean,stayExtra,staffList,payments,savePayments,showToast}){
   const [showPaid,setShowPaid]=useState(false);
   const now=toMonth(),names=stNames(staffList);
   const [sel,setSel]=useState("all");
@@ -1626,7 +1636,7 @@ function PayTab({cases,customers,dailyProps,stayProps,stayClean,stayExtra,staffL
       r.amount+=amt;r.items.push(`${label} ${yen(amt)}`);
     };
     (cases||[]).filter(c=>c.payment==="振込"&&c.date.startsWith(m)).forEach(c=>add(c.customerId,c.name,c.amount,c.name));
-    (dailyProps||[]).forEach(p=>add(p.customerId,p.name,Number(p.fee)||0,p.name));
+    (dailyProps||[]).filter(p=>propActive(p,m,cleanData,names)).forEach(p=>add(p.customerId,p.name,Number(p.fee)||0,p.name));
     (stayProps||[]).forEach(p=>{
       const n=names.reduce((a,st)=>a+Number(stayClean?.[cdKey(m,p.id,st)]||0),0);
       if(n)add(p.customerId,p.name,(p.unitPrice||0)*n+Number(stayExtra?.[exKey(m,p.id)]||0),`${p.name}×${n}`);
@@ -2456,7 +2466,10 @@ function CfgTab({props,saveProps,staffList,saveStaff,cfg,saveCfg,password,savePa
         <tbody>{lProps.map(p=><tr key={p.id}>
           <td><input type="text" value={p.name} onChange={e=>updPropStr(p.id,"name",e.target.value)} style={{width:"100%"}}/></td>
           <td><NumInput value={p.fee} onCommit={v=>updPropNum(p.id,"fee",v)} style={{width:90}}/></td>
-          <td><NumInput value={p.cnt} onCommit={v=>updPropNum(p.id,"cnt",Math.max(1,v))} min={1} style={{width:60}}/></td>
+          <td><NumInput value={p.cnt} onCommit={v=>updPropNum(p.id,"cnt",Math.max(1,v))} min={1} style={{width:60}}/>
+            <select value={p.cycle||""} onChange={e=>updPropStr(p.id,"cycle",e.target.value)}><option value="">毎月</option><option value="3">3ヶ月ごと</option><option value="off">受けていない</option></select>
+            {p.cycle==="3"&&<input type="month" value={p.base||""} onChange={e=>updPropStr(p.id,"base",e.target.value)} style={{width:120}}/>}
+          </td>
           <td><input type="text" value={p.address||""} onChange={e=>updPropStr(p.id,"address",e.target.value)} style={{width:"100%",minWidth:140}} placeholder="福岡市…"/></td>
           <td><input type="text" value={p.callNo||""} onChange={e=>updPropStr(p.id,"callNo",e.target.value)} style={{width:80}} placeholder="#101"/></td>
           <td><input type="text" value={p.note||""} onChange={e=>updPropStr(p.id,"note",e.target.value)} style={{width:"100%",minWidth:100}} placeholder="メモ"/></td>
@@ -2625,7 +2638,7 @@ table.stack td::before{width:76px;flex-shrink:0;font-size:11px;color:#999}
 table.stack td>input,table.stack td>select{flex:1;width:auto !important;min-width:0 !important}
 table.s-daily td:nth-child(1)::before{content:"物件名"}
 table.s-daily td:nth-child(2)::before{content:"月額(円)"}
-table.s-daily td:nth-child(3)::before{content:"標準月回数"}
+table.s-daily td:nth-child(3)::before{content:"回数・実施"}
 table.s-daily td:nth-child(4)::before{content:"住所"}
 table.s-daily td:nth-child(5)::before{content:"呼出番号"}
 table.s-daily td:nth-child(6)::before{content:"備考"}
