@@ -7,7 +7,7 @@ const SK = {
   staff:"staff", monthcnt:"monthcnt", password:"password",
   jobs:"jobs", customers:"customers",
   stayProps:"stayProps", stayClean:"stayClean", stayMonthCnt:"stayMc", stayExtra:"stayExtra",
-  invoiceCfg:"invoiceCfg", invoices:"invoices", gcalCfg:"gcalCfg",
+  payments:"payments", invoiceCfg:"invoiceCfg", invoices:"invoices", gcalCfg:"gcalCfg",
 };
 // 🗓 Googleカレンダー自動連携設定
 // GOOGLE_CLOUD_CONSOLEで発行したOAuthクライアントIDに置き換えてください（Web案件、認証済みJavaScript生成元にVercelの本番URLを登録）
@@ -259,6 +259,7 @@ export default function App(){
   const [cfg,setCfg]=useState(DEFAULT_CFG);
   const [invoiceCfg,setInvoiceCfg]=useState(DEFAULT_INVOICE_CFG);
   const [invoices,setInvoices]=useState([]);
+  const [payments,setPayments]=useState([]);
   const [password,setPassword]=useState(DEFAULT_PASSWORD);
   const [gcalCfg,setGcalCfg]=useState(DEFAULT_GCAL_CFG);
   const [gcalToken,setGcalToken]=useState(null);
@@ -304,6 +305,7 @@ export default function App(){
       if(sp)setStayProps(sp); if(sc)setStayClean(sc); if(smc)setStayMonthCnt(smc); if(se)setStayExtra(se);
       if(ic)setInvoiceCfg(ic);
       if(iv)setInvoices(iv);
+      const pm=await stGet(SK.payments);if(pm)setPayments(pm);
       if(gc)setGcalCfg({...DEFAULT_GCAL_CFG,...gc});
       setLoading(false);
     })();
@@ -321,6 +323,7 @@ export default function App(){
   const saveCustomers=async v=>{setCustomers(v);await stSet(SK.customers,v);};
   const saveCfg=async v=>{setCfg(v);await stSet(SK.settings,v);};
   const saveInvoiceCfg=async v=>{setInvoiceCfg(v);await stSet(SK.invoiceCfg,v);};
+  const savePayments=async v=>{setPayments(v);await stSet(SK.payments,v);};
   const saveInvoices=async v=>{setInvoices(v);await stSet(SK.invoices,v);};
   const saveStaff=async v=>{setStaffList(v);await stSet(SK.staff,v);};
   const savePassword=async v=>{setPassword(v);await stSet(SK.password,v);};
@@ -402,6 +405,7 @@ export default function App(){
     ["stay","🏨宿泊"],
     ["proplist","🏘一覧"],
     ["cases","📋売上"],
+    ["pay","💳入金"],
     ["estimate","💴見積"],
     ["customers","👥顧客"],
     ["closing","📊締め"],
@@ -412,7 +416,7 @@ export default function App(){
   const TAB_GROUPS=[
     ["🗂案件",["jobs","future","estimate"]],
     ["🧹清掃",["cleaning","stay","proplist"]],
-    ["💰お金",["cases","closing","invoice"]],
+    ["💰お金",["cases","pay","closing","invoice"]],
     ["📇管理",["customers","cfg"]],
   ];
   const curGroup=TAB_GROUPS.find(([,ks])=>ks.includes(tab))||TAB_GROUPS[0];
@@ -454,6 +458,7 @@ export default function App(){
         {tab==="stay"&&<StayTab jobs={jobs} month={month} stayProps={stayProps} staffList={staffList} stayClean={stayClean} saveStayClean={saveStayClean} stayExtra={stayExtra} saveStayExtra={saveStayExtra}/>}
         {tab==="proplist"&&<PropertyListTab props={props} stayProps={stayProps}/>}
         {tab==="cases"&&<CasesTab month={month} cases={cases} staffList={staffList} saveCases={saveCases} showToast={showToast} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cleanData={cleanData} monthCntData={monthCntData}/>}
+        {tab==="pay"&&<PayTab cases={cases} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} staffList={staffList} payments={payments} savePayments={savePayments} showToast={showToast}/>}
         {tab==="jobs"&&<JobsTab jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} onGcalAuthError={()=>setGcalToken(null)}/>}
         {tab==="future"&&<FutureTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast}/>}
         {tab==="estimate"&&<EstimateTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast} consumptionTax={cfg.consumptionTax??10}/>}
@@ -1600,6 +1605,65 @@ function CasesTab({month,cases,staffList,saveCases,showToast,customers,dailyProp
         </tr>)}</tbody>
       </table>}
     </div>
+  </div>;
+}
+
+// 💳 入金チェック：振込の案件・日常清掃・宿泊清掃を、月とお客様ごとにまとめる
+const PAY_START="2026-12";
+function PayTab({cases,customers,dailyProps,stayProps,stayClean,stayExtra,staffList,payments,savePayments,showToast}){
+  const [showPaid,setShowPaid]=useState(false);
+  const now=toMonth(),names=stNames(staffList);
+  const rows=[];
+  for(let m=PAY_START;m<=now;m=nextMo(m)){
+    const map={};
+    const add=(cid,fallback,amt,label)=>{
+      if(!amt)return;
+      const cust=(customers||[]).find(c=>c.id===cid);
+      const key=`${m}|${cust?cust.id:fallback}`;
+      const r=map[key]=map[key]||{key,month:m,name:cust?.name||fallback,amount:0,items:[]};
+      r.amount+=amt;r.items.push(`${label} ${yen(amt)}`);
+    };
+    (cases||[]).filter(c=>c.payment==="振込"&&c.date.startsWith(m)).forEach(c=>add(c.customerId,c.name,c.amount,c.name));
+    (dailyProps||[]).forEach(p=>add(p.customerId,p.name,Number(p.fee)||0,p.name));
+    (stayProps||[]).forEach(p=>{
+      const n=names.reduce((a,st)=>a+Number(stayClean?.[cdKey(m,p.id,st)]||0),0);
+      if(n)add(p.customerId,p.name,(p.unitPrice||0)*n+Number(stayExtra?.[exKey(m,p.id)]||0),`${p.name}×${n}`);
+    });
+    rows.push(...Object.values(map));
+  }
+  // 入金済にした後で金額が増えた場合は、差額を未入金に出す
+  const paidOf=k=>(payments||[]).filter(p=>p.k===k).reduce((a,p)=>a+p.amount,0);
+  const open=rows.map(r=>({...r,rest:r.amount-paidOf(r.key)})).filter(r=>r.rest>0);
+  const late=open.filter(r=>r.month<now),current=open.filter(r=>r.month===now);
+  const sum=a=>a.reduce((x,r)=>x+r.rest,0);
+  const age=m=>{const [y,a]=now.split("-").map(Number),[z,b]=m.split("-").map(Number);return (y-z)*12+a-b;};
+  const pay=async r=>{
+    if(!confirm(`${r.name} ${r.month}分 ${yen(r.rest)} を入金済にしますか？`))return;
+    await savePayments([{k:r.key,name:r.name,month:r.month,amount:r.rest,date:localToday()},...(payments||[])]);
+    showToast("✅ 入金済にしました");
+  };
+  const undo=async i=>{if(!confirm("入金済を取り消しますか？"))return;await savePayments(payments.filter((_,x)=>x!==i));};
+  const card=(r,red)=><div key={r.key} style={{...S.card,marginBottom:8,borderLeft:`5px solid ${red?"#dc2626":"#93c5fd"}`}}>
+    <div style={{display:"flex",alignItems:"center",gap:8}}>
+      <div style={{flex:1,minWidth:0}}>
+        <div style={{fontWeight:700,fontSize:14}}>{r.name}</div>
+        <div style={{fontSize:11,color:red?"#dc2626":"#888"}}>{r.month.replace("-","年")}月分{red?`・${age(r.month)}か月経過`:""}</div>
+      </div>
+      <b style={{fontSize:15,color:red?"#dc2626":"#166534"}}>{yen(r.rest)}</b>
+      <button onClick={()=>pay(r)} style={{...S.chip,background:"#dcfce7",color:"#166534",borderColor:"#86efac"}}>入金済</button>
+    </div>
+    <details style={{fontSize:11,color:"#777",marginTop:4}}><summary>内訳 {r.items.length}件</summary>{r.items.map((t,i)=><div key={i}>{t}</div>)}</details>
+  </div>;
+  return <div style={{animation:"fadeUp .3s ease"}}>
+    <div style={S.pills}><Pill label="前月までの未入金" val={yen(sum(late))} red/><Pill label="当月分" val={yen(sum(current))}/></div>
+    {late.length>0&&<><div style={{...S.sTitle,color:"#dc2626"}}>⚠ 未入金（前月まで）</div>{late.map(r=>card(r,true))}</>}
+    <div style={{...S.sTitle,marginTop:12}}>当月分（{now}）</div>
+    {current.length?current.map(r=>card(r,false)):<div style={S.empty}>当月分の未入金はありません</div>}
+    <button onClick={()=>setShowPaid(!showPaid)} style={{...S.cancelBtn,width:"100%",marginTop:12}}>入金済の履歴（{(payments||[]).length}件）{showPaid?"▲":"▼"}</button>
+    {showPaid&&(payments||[]).map((p,i)=><div key={p.k+i} style={{display:"flex",gap:8,fontSize:12,padding:"8px 4px",borderBottom:"1px solid #f5eeee",alignItems:"center"}}>
+      <span style={{flex:1,minWidth:0}}>{p.name}（{p.month}分）<br/><span style={{color:"#999",fontSize:10}}>{p.date} 確認</span></span><b>{yen(p.amount)}</b>
+      <button onClick={()=>undo(i)} style={{...S.chip,height:28,fontSize:10}}>取消</button>
+    </div>)}
   </div>;
 }
 
