@@ -385,6 +385,11 @@ export default function App(){
     return updated;
   };
 
+  const addStayCount=async job=>{
+    const k=cdKey((job.workDate||toDay()).slice(0,7),job.stayPropId,job.staff);
+    await saveStayClean({...stayClean,[k]:Number(stayClean[k]||0)+1});
+    return k;
+  };
   // 完了を取り消したとき：売上（通常案件）または宿泊タブの回数（宿泊清掃）を元に戻す
   const revertCompletion=async(job)=>{
     if(job.jobType==="stay"){
@@ -469,7 +474,7 @@ export default function App(){
         {tab==="proplist"&&<PropertyListTab props={props} stayProps={stayProps}/>}
         {tab==="cases"&&<CasesTab month={month} cases={cases} staffList={staffList} saveCases={saveCases} showToast={showToast} customers={customers} dailyProps={monthProps} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cleanData={cleanData} monthCntData={monthCntData}/>}
         {tab==="pay"&&<PayTab cleanData={cleanData} cases={cases} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} staffList={staffList} payments={payments} savePayments={savePayments} showToast={showToast}/>}
-        {tab==="jobs"&&<JobsTab jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} onGcalAuthError={()=>setGcalToken(null)}/>}
+        {tab==="jobs"&&<JobsTab addStayCount={addStayCount} jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} onGcalAuthError={()=>setGcalToken(null)}/>}
         {tab==="future"&&<FutureTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast}/>}
         {tab==="estimate"&&<EstimateTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast} consumptionTax={cfg.consumptionTax??10}/>}
         {tab==="customers"&&<CustomersTab customers={customers} saveCustomers={saveCustomers} jobs={jobs} showToast={showToast}/>}
@@ -531,6 +536,12 @@ function StayTab({month,stayProps,staffList,stayClean,saveStayClean,stayExtra,sa
     return m;
   },[stayProps,jobs,month,stayClean,staffList]);
   const mismatchCount=Object.keys(mismatches).length;
+  const fixCounts=async(p)=>{
+    const d=mismatches[p.id];
+    if(!confirm(`${p.name} の回数を、完了案件の件数に合わせます。\n${d.map(x=>`${x.st}：${x.cnt}→${x.jc}`).join("\n")}`))return;
+    const next={...stayClean};d.forEach(x=>{next[cdKey(month,p.id,x.st)]=x.jc;});
+    await saveStayClean(next);
+  };
 
   if(!stayProps||stayProps.length===0){
     return <div style={{animation:"fadeUp .3s ease"}}>
@@ -546,6 +557,7 @@ function StayTab({month,stayProps,staffList,stayClean,saveStayClean,stayExtra,sa
     {mismatchCount>0&&<div style={{background:"#fff7ed",border:"1.5px solid #fdba74",borderRadius:12,padding:"10px 14px",marginBottom:12}}>
       <div style={{fontSize:13,fontWeight:700,color:"#9a3412"}}>⚠ 回数と完了案件が合わない物件が {mismatchCount}件 あります</div>
       <div style={{fontSize:11,color:"#c2410c",marginTop:2}}>物件名の下に、担当ごとの「回数／完了案件」の違いを出しています。このタブで回数を手入力した分は、案件がないので出ますが、問題ありません。</div>
+      {(stayProps||[]).filter(p=>mismatches[p.id]).map(p=><button key={p.id} onClick={()=>fixCounts(p)} style={{...S.chip,marginTop:6,marginRight:6}}>{p.name}を案件に合わせる</button>)}
     </div>}
     <div style={S.staffBar}>
       {dn.map(st=><div key={st} style={S.staffCell}><div style={S.staffLabel}>{st}</div><div style={S.staffAmt}>{yen(stTotal(st))}</div></div>)}
@@ -704,7 +716,7 @@ function PropertyListTab({props,stayProps}){
   </div>;
 }
 
-function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,revertCompletion,syncCompletedCase,showToast,stayProps,gcalCfg,gcalToken,connectGoogleCalendar,onGcalAuthError}){
+function JobsTab({addStayCount,jobs,saveJobs,customers,saveCustomers,staffList,completeJob,revertCompletion,syncCompletedCase,showToast,stayProps,gcalCfg,gcalToken,connectGoogleCalendar,onGcalAuthError}){
   const [view,setView]=useState("table");
   const [filterStatus,setFilterStatus]=useState("全て");
   const [showForm,setShowForm]=useState(false);
@@ -811,6 +823,10 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
       const eventId=await syncJobToGCal({...payload,gcalEventId:existing?.gcalEventId},gcalToken,gcalCfg.calendarId);
       payload={...payload,gcalEventId:eventId||undefined};
     }
+    if(form.jobType==="stay"&&form.status==="完了"&&(jobs||[]).find(j=>j.id===editJob)?.status!=="完了"){
+      payload.stayCountKey=await addStayCount(payload);
+      payload.completedAt=toDay();
+    }
     if(editJob){
       const before=(jobs||[]).find(j=>j.id===editJob);
       if(before&&before.status==="完了"){
@@ -838,6 +854,7 @@ function JobsTab({jobs,saveJobs,customers,saveCustomers,staffList,completeJob,re
   const deleteJob=async id=>{
     if(!confirm("削除しますか？"))return;
     const job=(jobs||[]).find(j=>j.id===id);
+    if(job?.jobType==="stay"&&job.status==="完了")await revertCompletion(job);
     gcalAuthFailed=false;
     if(gcalCfg?.enabled&&gcalToken&&job?.gcalEventId)await syncJobToGCal({...job,status:"キャンセル"},gcalToken,gcalCfg.calendarId);
     await saveJobs((jobs||[]).filter(j=>j.id!==id));
