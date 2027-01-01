@@ -7,7 +7,7 @@ const SK = {
   staff:"staff", monthcnt:"monthcnt", password:"password",
   jobs:"jobs", customers:"customers",
   stayProps:"stayProps", stayClean:"stayClean", stayMonthCnt:"stayMc", stayExtra:"stayExtra",
-  payments:"payments", invoiceCfg:"invoiceCfg", invoices:"invoices", gcalCfg:"gcalCfg",
+  payments:"payments", invoiceCfg:"invoiceCfg", invoices:"invoices", gcalCfg:"gcalCfg", dailyPlan:"dailyPlan",
 };
 // 🗓 Googleカレンダー自動連携設定
 // GOOGLE_CLOUD_CONSOLEで発行したOAuthクライアントIDに置き換えてください（Web案件、認証済みJavaScript生成元にVercelの本番URLを登録）
@@ -314,6 +314,7 @@ export default function App(){
       if(ic)setInvoiceCfg(ic);
       if(iv)setInvoices(iv);
       const pm=await stGet(SK.payments);if(pm)setPayments(pm);
+      const dp=await stGet(SK.dailyPlan);if(dp)setDailyPlan({rules:dp.rules||{},ov:dp.ov||{},extra:dp.extra||[]});
       if(gc)setGcalCfg({...DEFAULT_GCAL_CFG,...gc});
       setLoading(false);
     })();
@@ -333,6 +334,8 @@ export default function App(){
   const saveInvoiceCfg=async v=>{setInvoiceCfg(v);await stSet(SK.invoiceCfg,v);};
   const savePayments=async v=>{setPayments(v);await stSet(SK.payments,v);};
   const saveInvoices=async v=>{setInvoices(v);await stSet(SK.invoices,v);};
+  const [dailyPlan,setDailyPlan]=useState({rules:{},ov:{},extra:[]});
+  const saveDailyPlan=async v=>{setDailyPlan(v);await stSet(SK.dailyPlan,v);};
   const saveStaff=async v=>{setStaffList(v);await stSet(SK.staff,v);};
   const savePassword=async v=>{setPassword(v);await stSet(SK.password,v);};
   const saveGcalCfg=async v=>{setGcalCfg(v);await stSet(SK.gcalCfg,v);};
@@ -479,7 +482,7 @@ export default function App(){
         {tab==="proplist"&&<PropertyListTab props={props} stayProps={stayProps}/>}
         {tab==="cases"&&<CasesTab month={month} cases={cases} staffList={staffList} saveCases={saveCases} showToast={showToast} customers={customers} dailyProps={monthProps} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cleanData={cleanData} monthCntData={monthCntData}/>}
         {tab==="pay"&&<PayTab cleanData={cleanData} cases={cases} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} staffList={staffList} payments={payments} savePayments={savePayments} showToast={showToast}/>}
-        {tab==="jobs"&&<JobsTab addStayCount={addStayCount} jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} addCompletedCase={addCompletedCase} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} onGcalAuthError={()=>setGcalToken(null)}/>}
+        {tab==="jobs"&&<JobsTab daily={{plan:dailyPlan,save:saveDailyPlan,props,staff:stNames(staffList),isActive:(x,mo)=>propActive(x,mo,cleanData,stNames(staffList)),count:(x,mo)=>Number(monthCntData[mcKey(mo,x.id)]??x.cnt)||0}} addStayCount={addStayCount} jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} addCompletedCase={addCompletedCase} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} onGcalAuthError={()=>setGcalToken(null)}/>}
         {tab==="future"&&<FutureTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast}/>}
         {tab==="estimate"&&<EstimateTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast} consumptionTax={cfg.consumptionTax??10}/>}
         {tab==="customers"&&<CustomersTab customers={customers} saveCustomers={saveCustomers} jobs={jobs} showToast={showToast}/>}
@@ -721,7 +724,7 @@ function PropertyListTab({props,stayProps}){
   </div>;
 }
 
-function JobsTab({addStayCount,jobs,saveJobs,customers,saveCustomers,staffList,completeJob,addCompletedCase,revertCompletion,syncCompletedCase,showToast,stayProps,gcalCfg,gcalToken,connectGoogleCalendar,onGcalAuthError}){
+function JobsTab({daily,addStayCount,jobs,saveJobs,customers,saveCustomers,staffList,completeJob,addCompletedCase,revertCompletion,syncCompletedCase,showToast,stayProps,gcalCfg,gcalToken,connectGoogleCalendar,onGcalAuthError}){
   const [view,setView]=useState("table");
   const [filterStatus,setFilterStatus]=useState("全て");
   const [showForm,setShowForm]=useState(false);
@@ -935,7 +938,7 @@ function JobsTab({addStayCount,jobs,saveJobs,customers,saveCustomers,staffList,c
       <button onClick={bulkRegister} disabled={bulkBusy} style={{...S.saveBtn,width:"auto",padding:"8px 16px",fontSize:12,opacity:bulkBusy?0.6:1}}>{bulkBusy?"登録中…":gcalToken?"一括登録":"Googleに接続"}</button>
     </div>}
 
-    {view==="calendar"&&<CalendarView jobs={expandJobs(jobs||[])} calMonth={calMonth} setCalMonth={setCalMonth} onClickJob={openForm}/>}
+    {view==="calendar"&&<CalendarView daily={daily} jobs={expandJobs(jobs||[])} calMonth={calMonth} setCalMonth={setCalMonth} onClickJob={openForm}/>}
     {view==="table"&&<div style={{...S.tableWrap,marginBottom:12}}>
       {filtered.length===0?<div style={S.empty}>案件がありません</div>:
       <table className="fit">
@@ -1198,7 +1201,102 @@ function FutureTab({jobs,saveJobs,staffList,setTab,showToast}){
   </div>;
 }
 
-function CalendarView({jobs,calMonth,setCalMonth,onClickJob}){
+// カレンダーの色は案件の種類で分ける（打合せ・予定＝黄、宿泊＝緑、単発＝赤。見積中は薄い赤＋点線）
+const calColor=j=>{
+  if(j.status==="キャンセル")return {bg:"#f3f4f6",color:"#6b7280",border:"#f3f4f6"};
+  if(j.status==="打合せ"||j.status==="予定")return {bg:"#fde047",color:"#713f12",border:"#fde047"};
+  if(j.jobType==="stay")return {bg:"#bbf7d0",color:"#166534",border:"#bbf7d0"};
+  if(j.status==="見込み"||j.status==="見積済")return {bg:"#fff1f1",color:"#b91c1c",border:"#f87171",dashed:true};
+  return {bg:"#fecaca",color:"#991b1b",border:"#fecaca"};
+};
+const CAL_LEGEND=[["単発（確定・完了）",{status:"確定"}],["見込み・見積済",{status:"見積済"}],["打合せ・予定",{status:"打合せ"}],["宿泊清掃",{jobType:"stay"}],["キャンセル",{status:"キャンセル"}]];
+
+const dayDiff=(a,b)=>Math.round((new Date(a+"T00:00:00")-new Date(b+"T00:00:00"))/86400000);
+const ruleHits=(r,d)=>{
+  const k=ymdLocal(d);
+  if(r.from&&k<r.from)return false;
+  if(r.type==="w")return (r.days||[]).includes(d.getDay());
+  if(r.type==="b")return !!r.base&&dayDiff(k,r.base)>=0&&dayDiff(k,r.base)%14===0;
+  if(r.type==="m")return d.getDay()===Number(r.day)&&Math.ceil(d.getDate()/7)===Number(r.nth);
+  return false;
+};
+// 表示する月と前後の月の日常清掃を組み立てる。ov は「その回だけ」の移動・休み・担当変更
+function buildDaily(daily,y,m){
+  const {plan,props,isActive}=daily;const list=[];
+  const start=new Date(y,m-2,1),end=new Date(y,m+1,0);
+  const add=(p,key,date,staff,extra={})=>list.push({key,pid:p.id,name:p.name,date,staff,...extra});
+  props.forEach(p=>{
+    const r=plan.rules[p.id];if(!r)return;
+    for(let d=new Date(start);d<=end;d.setDate(d.getDate()+1)){
+      const k=ymdLocal(d);
+      if(!ruleHits(r,d)||!isActive(p,k.slice(0,7)))continue;
+      const key=`${p.id}_${k}`,o=plan.ov[key]||{};
+      add(p,key,o.date||k,o.staff||r.staff||"ねこのて",{skip:!!o.skip,changed:!!plan.ov[key]});
+    }
+  });
+  plan.extra.forEach(e=>{const p=props.find(x=>x.id===e.pid);if(p)add(p,e.id,e.date,e.staff,{isExtra:true});});
+  return list;
+}
+
+function DailyModal({daily,target,onClose}){
+  const {plan,save,props,staff}=daily;
+  const [date,setDate]=useState(target.date);
+  const [who,setWho]=useState(target.staff||"ねこのて");
+  const [pid,setPid]=useState("");
+  const done=v=>{save(v);onClose();};
+  const btn={...S.cancelBtn,width:"100%",marginTop:8};
+  const apply=()=>{
+    if(!date)return;
+    if(!target.key){
+      const p=props.find(x=>String(x.id)===pid);if(!p)return;
+      done({...plan,extra:[...plan.extra,{id:`x${Date.now()}`,pid:p.id,date,staff:who}]});
+    }else if(target.isExtra)done({...plan,extra:plan.extra.map(e=>e.id===target.key?{...e,date,staff:who}:e)});
+    else done({...plan,ov:{...plan.ov,[target.key]:{date,staff:who,skip:false}}});
+  };
+  const reset=()=>{const ov={...plan.ov};delete ov[target.key];done({...plan,ov});};
+  return <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:2000,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+    <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:12,padding:16,width:"100%",maxWidth:340}}>
+      <div style={{fontWeight:700,marginBottom:10}}>{target.key?`🧹 ${target.name}`:"🧹 日常清掃を追加"}</div>
+      {!target.key&&<FR label="物件"><select value={pid} onChange={e=>setPid(e.target.value)} style={{width:"100%"}}><option value="">選んでください</option>{props.map(p=><option key={p.id} value={String(p.id)}>{p.name}</option>)}</select></FR>}
+      <FR label="日付"><input type="date" value={date} onChange={e=>setDate(e.target.value)}/></FR>
+      <FR label="担当"><select value={who} onChange={e=>setWho(e.target.value)} style={{width:"100%"}}>{[...new Set(["ねこのて",...staff])].map(n=><option key={n}>{n}</option>)}</select></FR>
+      <button onClick={apply} style={{...S.saveBtn,width:"100%"}}>{target.key?"この回を更新":"追加"}</button>
+      {target.key&&!target.isExtra&&!target.skip&&<button style={btn} onClick={()=>done({...plan,ov:{...plan.ov,[target.key]:{date:target.date,staff:who,skip:true}}})}>この回は休み</button>}
+      {target.changed&&<button style={btn} onClick={reset}>元の予定に戻す</button>}
+      {target.isExtra&&<button style={btn} onClick={()=>done({...plan,extra:plan.extra.filter(e=>e.id!==target.key)})}>削除</button>}
+      <button style={btn} onClick={onClose}>閉じる</button>
+    </div>
+  </div>;
+}
+
+function DailyRules({daily}){
+  const {plan,save,props,staff,count}=daily;
+  const set=(id,patch)=>{
+    const rules={...plan.rules};
+    const r={type:"",days:[],nth:1,day:1,base:"",staff:"ねこのて",from:ymdLocal(new Date()).slice(0,8)+"01",...rules[id],...patch};
+    if(r.type)rules[id]=r;else delete rules[id];
+    save({...plan,rules});
+  };
+  return <div style={{padding:"8px 6px"}}>
+    {props.map(p=>{const r=plan.rules[p.id]||{};return <div key={p.id} style={{borderTop:"1px solid #eee",padding:"8px 0",fontSize:12}}>
+      <div style={{fontWeight:700,marginBottom:4}}>{p.name}<span style={{color:"#888",fontWeight:400}}>（月{count(p,ymdLocal(new Date()).slice(0,7))}回）</span></div>
+      <div style={{display:"flex",gap:6}}>
+        <select value={r.type||""} onChange={e=>set(p.id,{type:e.target.value})} style={{flex:1}}>
+          <option value="">表示しない</option><option value="w">毎週</option><option value="b">2週に1回</option><option value="m">毎月</option><option value="f">曜日指定なし</option>
+        </select>
+        {r.type&&<select value={r.staff} onChange={e=>set(p.id,{staff:e.target.value})} style={{flex:1}}>{[...new Set(["ねこのて",...staff])].map(n=><option key={n}>{n}</option>)}</select>}
+      </div>
+      {r.type==="w"&&<div style={{display:"flex",gap:3,marginTop:6}}>{WEEKDAYS.map((w,i)=>{const on=(r.days||[]).includes(i);return <button key={w} onClick={()=>set(p.id,{days:on?r.days.filter(x=>x!==i):[...(r.days||[]),i]})} style={{flex:1,padding:"6px 0",borderRadius:6,border:"1px solid #93c5fd",background:on?"#bfdbfe":"#fff",fontSize:12}}>{w}</button>;})}</div>}
+      {r.type==="b"&&<div style={{marginTop:6}}>基準日（この日から2週ごと）<input type="date" value={r.base||""} onChange={e=>set(p.id,{base:e.target.value})}/></div>}
+      {r.type==="m"&&<div style={{display:"flex",gap:6,marginTop:6}}>
+        <select value={r.nth} onChange={e=>set(p.id,{nth:Number(e.target.value)})} style={{flex:1}}>{[1,2,3,4,5].map(n=><option key={n} value={n}>第{n}</option>)}</select>
+        <select value={r.day} onChange={e=>set(p.id,{day:Number(e.target.value)})} style={{flex:1}}>{WEEKDAYS.map((w,i)=><option key={w} value={i}>{w}曜日</option>)}</select>
+      </div>}
+    </div>;})}
+  </div>;
+}
+
+function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
   const [y,m]=calMonth.split("-").map(Number);
   const lead=new Date(y,m-1,1).getDay(); // 日曜はじまり
   const total=Math.ceil((lead+new Date(y,m,0).getDate())/7)*7;
@@ -1212,6 +1310,13 @@ function CalendarView({jobs,calMonth,setCalMonth,onClickJob}){
   },[jobs]);
   const cells=Array.from({length:total},(_,i)=>new Date(y,m-1,1-lead+i));
   const today=ymdLocal(new Date());
+  const [target,setTarget]=useState(null);
+  const [showRules,setShowRules]=useState(false);
+  const dailyList=buildDaily(daily,y,m);
+  // 曜日指定なしの物件：この月の残り回数
+  const unplaced=daily.props.filter(p=>daily.plan.rules[p.id]?.type==="f"&&daily.isActive(p,calMonth))
+    .map(p=>({p,left:daily.count(p,calMonth)-dailyList.filter(x=>x.pid===p.id&&x.date.startsWith(calMonth)).length}))
+    .filter(x=>x.left>0);
   const dayColor=w=>w===0?"#e03030":w===6?"#2563eb":"#333";
   return <div style={{background:"#fff",borderRadius:12,padding:"8px 2px",marginBottom:12}}>
     <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"0 6px 6px"}}>
@@ -1219,23 +1324,29 @@ function CalendarView({jobs,calMonth,setCalMonth,onClickJob}){
       <span style={{fontWeight:700,fontSize:16}}>{y}年{m}月</span>
       <button onClick={next} style={{...S.cancelBtn,padding:"4px 14px"}}>＞</button>
     </div>
+    {unplaced.length>0&&<div style={{fontSize:11,padding:"0 6px 6px",color:"#1e3a8a"}}>未配置：{unplaced.map(x=>`${x.p.name} あと${x.left}回`).join("、")}（日付をタップして追加）</div>}
     <div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))"}}>
       {[0,1,2,3,4,5,6].map(w=><div key={w} style={{textAlign:"center",fontSize:10,color:dayColor(w),padding:"3px 0"}}>{WEEKDAYS[w]}</div>)}
       {cells.map(dt=>{
         const key=ymdLocal(dt);
         const inMonth=dt.getMonth()===m-1;
         const isToday=key===today;
-        return <div key={key} style={{minHeight:82,minWidth:0,padding:"3px 1px",borderTop:"1px solid #eee",background:isToday?"#fff1f1":"transparent",opacity:inMonth?1:0.4}}>
+        return <div key={key} onClick={()=>setTarget({date:key})} style={{minHeight:82,minWidth:0,padding:"3px 1px",borderTop:"1px solid #eee",background:isToday?"#fff1f1":"transparent",opacity:inMonth?1:0.4}}>
           <div style={{textAlign:"center",marginBottom:2}}>
             <span style={{display:"inline-block",minWidth:18,lineHeight:"18px",borderRadius:9,fontSize:11,fontWeight:700,background:isToday?"#e03030":"transparent",color:isToday?"#fff":dayColor(dt.getDay())}}>{dt.getDate()}</span>
           </div>
-          {(jobsByDate[key]||[]).map(j=>{const sc=STATUS_COLOR[j.status]||{};return <div key={j.id} onClick={()=>onClickJob(j)} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:sc.bg||"#eee",color:sc.color||"#333",borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap",textDecoration:j.status==="キャンセル"?"line-through":"none"}}>{j.client||j.content}</div>;})}
+          {(jobsByDate[key]||[]).map(j=>{const sc=calColor(j);return <div key={j.id} onClick={e=>{e.stopPropagation();onClickJob(j);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap",textDecoration:j.status==="キャンセル"?"line-through":"none"}}>{j.client||j.content}</div>;})}
+          {dailyList.filter(x=>x.date===key).map(x=><div key={x.key} onClick={e=>{e.stopPropagation();setTarget(x);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:x.skip?"#f3f4f6":"#bfdbfe",color:x.skip?"#9ca3af":"#1e3a8a",textDecoration:x.skip?"line-through":"none",border:"1px solid transparent",borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap"}}>{GCAL_STAFF_PREFIX[x.staff]??x.staff?.slice(0,1)}{x.name}</div>)}
         </div>;
       })}
     </div>
     <div style={{display:"flex",gap:4,flexWrap:"wrap",padding:"8px 4px 0"}}>
-      {STATUS_LIST.map(s=>{const sc=STATUS_COLOR[s];return <span key={s} style={{background:sc.bg,color:sc.color,borderRadius:4,padding:"1px 6px",fontSize:9}}>{s}</span>;})}
+      <span style={{background:"#bfdbfe",color:"#1e3a8a",borderRadius:4,padding:"1px 6px",fontSize:9}}>日常清掃</span>
+      {CAL_LEGEND.map(([label,j])=>{const sc=calColor(j);return <span key={label} style={{background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,borderRadius:4,padding:"1px 6px",fontSize:9}}>{label}</span>;})}
     </div>
+    <button onClick={()=>setShowRules(!showRules)} style={{...S.cancelBtn,width:"100%",marginTop:10}}>⚙ 日常清掃の繰り返し設定{showRules?"を閉じる":""}</button>
+    {showRules&&<DailyRules daily={daily}/>}
+    {target&&<DailyModal daily={daily} target={target} onClose={()=>setTarget(null)}/>}
   </div>;
 }
 
