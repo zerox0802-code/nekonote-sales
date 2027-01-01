@@ -61,7 +61,7 @@ async function syncOne(job, token, calendarId){
   const prefix=job.staff?(GCAL_STAFF_PREFIX[job.staff]??job.staff[0]):"";
   const badge=GCAL_STATUS_BADGE[job.status]||"";
   const body={
-    summary:`${prefix}${badge}${job.content||job.client||"案件"}`,
+    summary:job.jobType==="stay"?`⚪️${prefix}${job.content||job.client||"宿泊清掃"}`:`${prefix}${badge}${job.content||job.client||"案件"}`,
     description:[
       `【依頼者】${job.client||""}`,
       `【状況】${job.status}`,
