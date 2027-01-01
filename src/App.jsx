@@ -354,6 +354,14 @@ export default function App(){
     setMonth(nm);showToast(`✅ ${nm} にコピーしました`);
   };
 
+  // 完了した通常案件を売上に追加する（一覧の✅と入力画面の保存で共通）
+  const addCompletedCase=async(job)=>{
+    const nc={id:Date.now(),jobId:job.id,date:job.workDate||toDay(),name:`${job.client} ${job.content}`,staff:job.staff,payment:job.payment||"振込",amount:Number(job.amount),customerId:job.customerId||""};
+    // 同じ案件の売上が既にあれば置き換える（重複防止）。jobId導入前の古い行も、同名・同日なら置き換える
+    const restCases=(cases||[]).filter(c=>c.jobId!==job.id&&!(c.jobId===undefined&&c.name===nc.name&&c.date===nc.date));
+    await saveCases([nc,...restCases]);
+  };
+
   // 成功時は更新後の案件一覧を返し、拒否（金額未入力・物件未選択など）の場合は null を返す
   const completeJob=async(job)=>{
     // 🏨 宿泊清掃（民泊・マンスリー）案件：完了時に宿泊タブの回数へ自動反映
@@ -376,10 +384,7 @@ export default function App(){
     if(!job.amount){showToast("⚠ 金額を入力してから完了にしてください");return null;}
     const updated=(jobs||[]).map(j=>j.id===job.id?{...j,status:"完了",isNew:false,completedAt:toDay()}:j);
     await saveJobs(updated);
-    const nc={id:Date.now(),jobId:job.id,date:job.workDate||toDay(),name:`${job.client} ${job.content}`,staff:job.staff,payment:job.payment||"振込",amount:Number(job.amount),customerId:job.customerId||""};
-    // 同じ案件の売上が既にあれば置き換える（重複防止）。jobId導入前の古い行も、同名・同日なら置き換える
-    const restCases=(cases||[]).filter(c=>c.jobId!==job.id&&!(c.jobId===undefined&&c.name===nc.name&&c.date===nc.date));
-    await saveCases([nc,...restCases]);
+    await addCompletedCase(job);
     setNewCount(n=>Math.max(0,n-1));
     showToast("✅ 完了！売上に反映しました");
     return updated;
@@ -474,7 +479,7 @@ export default function App(){
         {tab==="proplist"&&<PropertyListTab props={props} stayProps={stayProps}/>}
         {tab==="cases"&&<CasesTab month={month} cases={cases} staffList={staffList} saveCases={saveCases} showToast={showToast} customers={customers} dailyProps={monthProps} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} cleanData={cleanData} monthCntData={monthCntData}/>}
         {tab==="pay"&&<PayTab cleanData={cleanData} cases={cases} customers={customers} dailyProps={props} stayProps={stayProps} stayClean={stayClean} stayExtra={stayExtra} staffList={staffList} payments={payments} savePayments={savePayments} showToast={showToast}/>}
-        {tab==="jobs"&&<JobsTab addStayCount={addStayCount} jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} onGcalAuthError={()=>setGcalToken(null)}/>}
+        {tab==="jobs"&&<JobsTab addStayCount={addStayCount} jobs={jobs} saveJobs={saveJobs} customers={customers} saveCustomers={saveCustomers} staffList={staffList} completeJob={completeJob} addCompletedCase={addCompletedCase} revertCompletion={revertCompletion} syncCompletedCase={syncCompletedCase} showToast={showToast} stayProps={stayProps} gcalCfg={gcalCfg} gcalToken={gcalToken} connectGoogleCalendar={connectGoogleCalendar} onGcalAuthError={()=>setGcalToken(null)}/>}
         {tab==="future"&&<FutureTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast}/>}
         {tab==="estimate"&&<EstimateTab jobs={jobs} saveJobs={saveJobs} staffList={staffList} setTab={setTab} showToast={showToast} consumptionTax={cfg.consumptionTax??10}/>}
         {tab==="customers"&&<CustomersTab customers={customers} saveCustomers={saveCustomers} jobs={jobs} showToast={showToast}/>}
@@ -716,7 +721,7 @@ function PropertyListTab({props,stayProps}){
   </div>;
 }
 
-function JobsTab({addStayCount,jobs,saveJobs,customers,saveCustomers,staffList,completeJob,revertCompletion,syncCompletedCase,showToast,stayProps,gcalCfg,gcalToken,connectGoogleCalendar,onGcalAuthError}){
+function JobsTab({addStayCount,jobs,saveJobs,customers,saveCustomers,staffList,completeJob,addCompletedCase,revertCompletion,syncCompletedCase,showToast,stayProps,gcalCfg,gcalToken,connectGoogleCalendar,onGcalAuthError}){
   const [view,setView]=useState("table");
   const [filterStatus,setFilterStatus]=useState("全て");
   const [showForm,setShowForm]=useState(false);
@@ -810,6 +815,8 @@ function JobsTab({addStayCount,jobs,saveJobs,customers,saveCustomers,staffList,c
       if(!form.client||!form.content){showToast("⚠ 依頼者・依頼内容は必須");return;}
     }
     const now=Date.now();
+    const becomesDone=form.status==="完了"&&(jobs||[]).find(j=>j.id===editJob)?.status!=="完了";
+    if(becomesDone&&form.jobType!=="stay"&&!(Number(form.amount)>0)){showToast("⚠ 金額を入力してから完了にしてください");return;}
     let customerId=form.customerId||"";
     if(form.jobType!=="stay"&&form.client){
       const ex=(customers||[]).find(c=>c.name===form.client);
@@ -823,9 +830,11 @@ function JobsTab({addStayCount,jobs,saveJobs,customers,saveCustomers,staffList,c
       const eventId=await syncJobToGCal({...payload,gcalEventId:existing?.gcalEventId},gcalToken,gcalCfg.calendarId);
       payload={...payload,gcalEventId:eventId||undefined};
     }
-    if(form.jobType==="stay"&&form.status==="完了"&&(jobs||[]).find(j=>j.id===editJob)?.status!=="完了"){
-      payload.stayCountKey=await addStayCount(payload);
+    if(becomesDone){
+      if(form.jobType==="stay")payload.stayCountKey=await addStayCount(payload);
+      else await addCompletedCase({...payload,id:editJob||now});
       payload.completedAt=toDay();
+      payload.isNew=false;
     }
     if(editJob){
       const before=(jobs||[]).find(j=>j.id===editJob);
@@ -840,7 +849,7 @@ function JobsTab({addStayCount,jobs,saveJobs,customers,saveCustomers,staffList,c
       await saveJobs((jobs||[]).map(j=>j.id===editJob?{...payload,id:editJob,updatedAt:now}:j));
       checkGcalExpired();showToast(`✅ 更新しました${gcalNote()}`);
     }else{
-      const nj={...payload,id:now,createdAt:now,isNew:true};
+      const nj={...payload,id:now,createdAt:now,isNew:!becomesDone};
       await saveJobs([nj,...(jobs||[])]);
       if(form.jobType!=="stay"&&form.client){
         const ex=(customers||[]).find(c=>c.name===form.client);
@@ -1191,42 +1200,41 @@ function FutureTab({jobs,saveJobs,staffList,setTab,showToast}){
 
 function CalendarView({jobs,calMonth,setCalMonth,onClickJob}){
   const [y,m]=calMonth.split("-").map(Number);
-  const firstDay=new Date(y,m-1,1).getDay();
-  const daysInMonth=new Date(y,m,0).getDate();
+  const lead=new Date(y,m-1,1).getDay(); // 日曜はじまり
+  const total=Math.ceil((lead+new Date(y,m,0).getDate())/7)*7;
   const prev=()=>setCalMonth(m===1?`${y-1}-12`:`${y}-${String(m-1).padStart(2,"0")}`);
   const next=()=>setCalMonth(m===12?`${y+1}-01`:`${y}-${String(m+1).padStart(2,"0")}`);
   const jobsByDate=useMemo(()=>{
     const map={};
-    (jobs||[]).filter(j=>j.workDate&&j.workDate.startsWith(calMonth)).forEach(j=>{
-      const d=j.workDate.slice(8,10);if(!map[d])map[d]=[];map[d].push(j);
-    });
+    (jobs||[]).forEach(j=>{if(!j.workDate)return;(map[j.workDate]=map[j.workDate]||[]).push(j);});
+    Object.values(map).forEach(l=>l.sort((a,b)=>(a.startTime||"").localeCompare(b.startTime||"")));
     return map;
-  },[jobs,calMonth]);
-  const cells=[];
-  for(let i=0;i<firstDay;i++)cells.push(null);
-  for(let d=1;d<=daysInMonth;d++)cells.push(d);
-  const todayD=toDay().slice(8,10);
-  return <div style={{...S.card,marginBottom:12}}>
-    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",marginBottom:12}}>
-      <button onClick={prev} style={{...S.cancelBtn,padding:"6px 14px"}}>＜</button>
-      <span style={{fontWeight:700,fontSize:15}}>{y}年{m}月</span>
-      <button onClick={next} style={{...S.cancelBtn,padding:"6px 14px"}}>＞</button>
+  },[jobs]);
+  const cells=Array.from({length:total},(_,i)=>new Date(y,m-1,1-lead+i));
+  const today=ymdLocal(new Date());
+  const dayColor=w=>w===0?"#e03030":w===6?"#2563eb":"#333";
+  return <div style={{background:"#fff",borderRadius:12,padding:"8px 2px",marginBottom:12}}>
+    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",padding:"0 6px 6px"}}>
+      <button onClick={prev} style={{...S.cancelBtn,padding:"4px 14px"}}>＜</button>
+      <span style={{fontWeight:700,fontSize:16}}>{y}年{m}月</span>
+      <button onClick={next} style={{...S.cancelBtn,padding:"4px 14px"}}>＞</button>
     </div>
-    <div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))",gap:2,marginBottom:6}}>
-      {WEEKDAYS.map((w,i)=><div key={w} style={{textAlign:"center",fontSize:11,fontWeight:700,color:i===0?"#e03030":i===6?"#1e40af":"#888",padding:"4px 0"}}>{w}</div>)}
-      {cells.map((d,i)=>{
-        if(!d)return <div key={`e${i}`}/>;
-        const ds=String(d).padStart(2,"0");
-        const dj=jobsByDate[ds]||[];
-        const isToday=todayD===ds&&calMonth===toMonth();
-        return <div key={d} style={{minHeight:54,background:isToday?"#fff5f5":dj.length>0?"#fffaf5":"#fafafa",borderRadius:8,padding:"4px 3px",border:isToday?"2px solid #e03030":dj.length>0?"1.5px solid #f0c89a":"1px solid #f0ece4",overflow:"hidden",minWidth:0}}>
-          <div style={{fontSize:11,fontWeight:700,color:isToday?"#e03030":"#333",marginBottom:2}}>{d}</div>
-          {dj.map(j=>{const sc=STATUS_COLOR[j.status]||{};const short=(j.jobType==="stay"?"🏨":"")+(j.client.length>4?j.client.slice(0,4)+"…":j.client);return <div key={j.id} onClick={()=>onClickJob(j)} style={{fontSize:9,background:sc.bg||"#eee",color:sc.color||"#333",borderRadius:4,padding:"1px 3px",marginBottom:1,cursor:"pointer",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",width:"100%",border:`1px solid ${sc.border||"#ddd"}`,boxShadow:"0 1px 2px rgba(0,0,0,0.08)",display:"flex",alignItems:"center",justifyContent:"space-between",gap:2}}><span style={{overflow:"hidden",textOverflow:"ellipsis"}}>{short}</span><span style={{flexShrink:0,fontSize:8,opacity:0.7}}>✏️</span></div>;})}
+    <div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))"}}>
+      {[0,1,2,3,4,5,6].map(w=><div key={w} style={{textAlign:"center",fontSize:10,color:dayColor(w),padding:"3px 0"}}>{WEEKDAYS[w]}</div>)}
+      {cells.map(dt=>{
+        const key=ymdLocal(dt);
+        const inMonth=dt.getMonth()===m-1;
+        const isToday=key===today;
+        return <div key={key} style={{minHeight:82,minWidth:0,padding:"3px 1px",borderTop:"1px solid #eee",background:isToday?"#fff1f1":"transparent",opacity:inMonth?1:0.4}}>
+          <div style={{textAlign:"center",marginBottom:2}}>
+            <span style={{display:"inline-block",minWidth:18,lineHeight:"18px",borderRadius:9,fontSize:11,fontWeight:700,background:isToday?"#e03030":"transparent",color:isToday?"#fff":dayColor(dt.getDay())}}>{dt.getDate()}</span>
+          </div>
+          {(jobsByDate[key]||[]).map(j=>{const sc=STATUS_COLOR[j.status]||{};return <div key={j.id} onClick={()=>onClickJob(j)} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:sc.bg||"#eee",color:sc.color||"#333",borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap",textDecoration:j.status==="キャンセル"?"line-through":"none"}}>{j.client||j.content}</div>;})}
         </div>;
       })}
     </div>
-    <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
-      {STATUS_LIST.map(s=>{const sc=STATUS_COLOR[s];return <span key={s} style={{background:sc.bg,color:sc.color,border:`1px solid ${sc.border}`,borderRadius:6,padding:"2px 8px",fontSize:10}}>{s}</span>;})}
+    <div style={{display:"flex",gap:4,flexWrap:"wrap",padding:"8px 4px 0"}}>
+      {STATUS_LIST.map(s=>{const sc=STATUS_COLOR[s];return <span key={s} style={{background:sc.bg,color:sc.color,borderRadius:4,padding:"1px 6px",fontSize:9}}>{s}</span>;})}
     </div>
   </div>;
 }
