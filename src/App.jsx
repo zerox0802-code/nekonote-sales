@@ -1212,19 +1212,33 @@ const calColor=j=>{
 const CAL_LEGEND=[["単発（確定・完了）",{status:"確定"}],["見込み・見積済",{status:"見積済"}],["打合せ・予定",{status:"打合せ"}],["宿泊清掃",{jobType:"stay"}],["キャンセル",{status:"キャンセル"}]];
 
 const dayDiff=(a,b)=>Math.round((new Date(a+"T00:00:00")-new Date(b+"T00:00:00"))/86400000);
+// 何ヶ月ごとかの判定（start は対象になる月のひとつ）
+const monthHits=(r,mo)=>{
+  const n=r.months||1;if(n===1)return true;
+  const [y,m]=mo.split("-").map(Number),[sy,sm]=(r.start||r.from||mo).split("-").map(Number);
+  return ((y-sy)*12+m-sm)%n===0;
+};
+// 回数が少なく見落としやすい予定（紫で表示）
+const isRare=(r,p,count)=>!!r&&(r.type==="b"||r.type==="m"||p.cycle==="3"||(r.type==="f"&&((r.months||1)>1||count<=2)));
 const ruleHits=(r,d)=>{
   const k=ymdLocal(d);
   if(r.from&&k<r.from)return false;
   if(r.type==="w")return (r.days||[]).includes(d.getDay());
-  if(r.type==="b")return !!r.base&&dayDiff(k,r.base)>=0&&dayDiff(k,r.base)%14===0;
-  if(r.type==="m")return d.getDay()===Number(r.day)&&Math.ceil(d.getDate()/7)===Number(r.nth);
+  if(r.type==="b")return !!r.base&&dayDiff(k,r.base)>=0&&dayDiff(k,r.base)%(7*(r.weeks||2))===0;
+  if(r.type==="m"){
+    if(!monthHits(r,k.slice(0,7)))return false;
+    const last=new Date(d.getFullYear(),d.getMonth()+1,0).getDate();
+    if(r.nth==="d")return d.getDate()===Math.min(Number(r.md)||1,last);
+    if(d.getDay()!==Number(r.day))return false;
+    return r.nth==="last"?d.getDate()+7>last:Math.ceil(d.getDate()/7)===Number(r.nth);
+  }
   return false;
 };
 // 表示する月と前後の月の日常清掃を組み立てる。ov は「その回だけ」の移動・休み・担当変更
 function buildDaily(daily,y,m){
   const {plan,props,isActive}=daily;const list=[];
   const start=new Date(y,m-2,1),end=new Date(y,m+1,0);
-  const add=(p,key,date,staff,extra={})=>list.push({key,pid:p.id,name:p.name,date,staff,...extra});
+  const add=(p,key,date,staff,extra={})=>list.push({key,pid:p.id,name:p.name,date,staff,rare:isRare(plan.rules[p.id],p,daily.count(p,date.slice(0,7))),...extra});
   props.forEach(p=>{
     const r=plan.rules[p.id];if(!r)return;
     for(let d=new Date(start);d<=end;d.setDate(d.getDate()+1)){
@@ -1282,15 +1296,24 @@ function DailyRules({daily}){
       <div style={{fontWeight:700,marginBottom:4}}>{p.name}<span style={{color:"#888",fontWeight:400}}>（月{count(p,ymdLocal(new Date()).slice(0,7))}回）</span></div>
       <div style={{display:"flex",gap:6}}>
         <select value={r.type||""} onChange={e=>set(p.id,{type:e.target.value})} style={{flex:1}}>
-          <option value="">表示しない</option><option value="w">毎週</option><option value="b">2週に1回</option><option value="m">毎月</option><option value="f">曜日指定なし</option>
+          <option value="">表示しない</option><option value="w">毎週</option><option value="b">数週間に1回</option><option value="m">毎月・数ヶ月ごと</option><option value="f">曜日指定なし</option>
         </select>
         {r.type&&<select value={r.staff} onChange={e=>set(p.id,{staff:e.target.value})} style={{flex:1}}>{[...new Set(["ねこのて",...staff])].map(n=><option key={n}>{n}</option>)}</select>}
       </div>
       {r.type==="w"&&<div style={{display:"flex",gap:3,marginTop:6}}>{WEEKDAYS.map((w,i)=>{const on=(r.days||[]).includes(i);return <button key={w} onClick={()=>set(p.id,{days:on?r.days.filter(x=>x!==i):[...(r.days||[]),i]})} style={{flex:1,padding:"6px 0",borderRadius:6,border:"1px solid #93c5fd",background:on?"#bfdbfe":"#fff",fontSize:12}}>{w}</button>;})}</div>}
-      {r.type==="b"&&<div style={{marginTop:6}}>基準日（この日から2週ごと）<input type="date" value={r.base||""} onChange={e=>set(p.id,{base:e.target.value})}/></div>}
+      {r.type==="b"&&<div style={{marginTop:6}}>
+        <select value={r.weeks||2} onChange={e=>set(p.id,{weeks:Number(e.target.value)})} style={{width:"100%",marginBottom:6}}>{[2,3,4,5,6,8].map(n=><option key={n} value={n}>{n}週間に1回</option>)}</select>
+        基準日（この日から数える）<input type="date" value={r.base||""} onChange={e=>set(p.id,{base:e.target.value})}/>
+      </div>}
+      {(r.type==="m"||r.type==="f")&&<div style={{display:"flex",gap:6,marginTop:6,alignItems:"center",flexWrap:"wrap"}}>
+        <select value={r.months||1} onChange={e=>set(p.id,{months:Number(e.target.value),start:r.start||ymdLocal(new Date()).slice(0,7)})} style={{flex:1}}>{[1,2,3,4,6,12].map(n=><option key={n} value={n}>{n===1?"毎月":n===12?"年1回":`${n}ヶ月ごと`}</option>)}</select>
+        {(r.months||1)>1&&<label style={{flex:1}}>対象の月<input type="month" value={r.start||""} onChange={e=>set(p.id,{start:e.target.value})}/></label>}
+      </div>}
       {r.type==="m"&&<div style={{display:"flex",gap:6,marginTop:6}}>
-        <select value={r.nth} onChange={e=>set(p.id,{nth:Number(e.target.value)})} style={{flex:1}}>{[1,2,3,4,5].map(n=><option key={n} value={n}>第{n}</option>)}</select>
-        <select value={r.day} onChange={e=>set(p.id,{day:Number(e.target.value)})} style={{flex:1}}>{WEEKDAYS.map((w,i)=><option key={w} value={i}>{w}曜日</option>)}</select>
+        <select value={r.nth} onChange={e=>set(p.id,{nth:e.target.value==="d"||e.target.value==="last"?e.target.value:Number(e.target.value)})} style={{flex:1}}>{[1,2,3,4,5].map(n=><option key={n} value={n}>第{n}</option>)}<option value="last">最終</option><option value="d">日付で指定</option></select>
+        {r.nth==="d"
+          ?<select value={r.md||1} onChange={e=>set(p.id,{md:Number(e.target.value)})} style={{flex:1}}>{Array.from({length:31},(_,i)=>i+1).map(n=><option key={n} value={n}>{n}日</option>)}</select>
+          :<select value={r.day} onChange={e=>set(p.id,{day:Number(e.target.value)})} style={{flex:1}}>{WEEKDAYS.map((w,i)=><option key={w} value={i}>{w}曜日</option>)}</select>}
       </div>}
     </div>;})}
   </div>;
@@ -1312,9 +1335,11 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
   const today=ymdLocal(new Date());
   const [target,setTarget]=useState(null);
   const [showRules,setShowRules]=useState(false);
+  const [show,setShow]=useState("all");
+  const jobKind=j=>j.status==="打合せ"||j.status==="予定"?"meet":j.jobType==="stay"?"stay":"job";
   const dailyList=buildDaily(daily,y,m);
   // 曜日指定なしの物件：この月の残り回数
-  const unplaced=daily.props.filter(p=>daily.plan.rules[p.id]?.type==="f"&&daily.isActive(p,calMonth))
+  const unplaced=daily.props.filter(p=>daily.plan.rules[p.id]?.type==="f"&&monthHits(daily.plan.rules[p.id],calMonth)&&daily.isActive(p,calMonth))
     .map(p=>({p,left:daily.count(p,calMonth)-dailyList.filter(x=>x.pid===p.id&&x.date.startsWith(calMonth)).length}))
     .filter(x=>x.left>0);
   const dayColor=w=>w===0?"#e03030":w===6?"#2563eb":"#333";
@@ -1324,7 +1349,10 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
       <span style={{fontWeight:700,fontSize:16}}>{y}年{m}月</span>
       <button onClick={next} style={{...S.cancelBtn,padding:"4px 14px"}}>＞</button>
     </div>
-    {unplaced.length>0&&<div style={{fontSize:11,padding:"0 6px 6px",color:"#1e3a8a"}}>未配置：{unplaced.map(x=>`${x.p.name} あと${x.left}回`).join("、")}（日付をタップして追加）</div>}
+    <div style={{display:"flex",background:"#f0f0f0",borderRadius:10,padding:3,margin:"0 4px 8px"}}>
+      {[["all","すべて"],["job","単発"],["stay","宿泊"],["daily","日常"],["meet","打合せ"]].map(([k,label])=><button key={k} onClick={()=>setShow(k)} style={{flex:1,border:"none",borderRadius:8,padding:"7px 0",fontSize:12,cursor:"pointer",background:show===k?"#fff":"transparent",color:show===k?"#c0392b":"#777",fontWeight:show===k?700:500}}>{label}</button>)}
+    </div>
+    {(show==="all"||show==="daily")&&unplaced.length>0&&<div style={{fontSize:11,padding:"0 6px 6px",color:"#1e3a8a"}}>未配置：{unplaced.map(x=>`${x.p.name} あと${x.left}回`).join("、")}（日付をタップして追加）</div>}
     <div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))"}}>
       {[0,1,2,3,4,5,6].map(w=><div key={w} style={{textAlign:"center",fontSize:10,color:dayColor(w),padding:"3px 0"}}>{WEEKDAYS[w]}</div>)}
       {cells.map(dt=>{
@@ -1335,13 +1363,14 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
           <div style={{textAlign:"center",marginBottom:2}}>
             <span style={{display:"inline-block",minWidth:18,lineHeight:"18px",borderRadius:9,fontSize:11,fontWeight:700,background:isToday?"#e03030":"transparent",color:isToday?"#fff":dayColor(dt.getDay())}}>{dt.getDate()}</span>
           </div>
-          {(jobsByDate[key]||[]).map(j=>{const sc=calColor(j);return <div key={j.id} onClick={e=>{e.stopPropagation();onClickJob(j);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap",textDecoration:j.status==="キャンセル"?"line-through":"none"}}>{j.client||j.content}</div>;})}
-          {dailyList.filter(x=>x.date===key).map(x=><div key={x.key} onClick={e=>{e.stopPropagation();setTarget(x);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:x.skip?"#f3f4f6":"#bfdbfe",color:x.skip?"#9ca3af":"#1e3a8a",textDecoration:x.skip?"line-through":"none",border:"1px solid transparent",borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap"}}>{GCAL_STAFF_PREFIX[x.staff]??x.staff?.slice(0,1)}{x.name}</div>)}
+          {(jobsByDate[key]||[]).filter(j=>show==="all"||jobKind(j)===show).map(j=>{const sc=calColor(j);return <div key={j.id} onClick={e=>{e.stopPropagation();onClickJob(j);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap",textDecoration:j.status==="キャンセル"?"line-through":"none"}}>{j.client||j.content}</div>;})}
+          {dailyList.filter(x=>x.date===key&&(show==="all"||show==="daily")).map(x=><div key={x.key} onClick={e=>{e.stopPropagation();setTarget(x);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:x.skip?"#f3f4f6":x.rare?"#7c3aed":"#bfdbfe",color:x.skip?"#9ca3af":x.rare?"#fff":"#1e3a8a",textDecoration:x.skip?"line-through":"none",border:"1px solid transparent",borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap"}}>{GCAL_STAFF_PREFIX[x.staff]??x.staff?.slice(0,1)}{x.name}</div>)}
         </div>;
       })}
     </div>
     <div style={{display:"flex",gap:4,flexWrap:"wrap",padding:"8px 4px 0"}}>
       <span style={{background:"#bfdbfe",color:"#1e3a8a",borderRadius:4,padding:"1px 6px",fontSize:9}}>日常清掃</span>
+      <span style={{background:"#7c3aed",color:"#fff",borderRadius:4,padding:"1px 6px",fontSize:9}}>日常（回数少）</span>
       {CAL_LEGEND.map(([label,j])=>{const sc=calColor(j);return <span key={label} style={{background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,borderRadius:4,padding:"1px 6px",fontSize:9}}>{label}</span>;})}
     </div>
     <button onClick={()=>setShowRules(!showRules)} style={{...S.cancelBtn,width:"100%",marginTop:10}}>⚙ 日常清掃の繰り返し設定{showRules?"を閉じる":""}</button>
