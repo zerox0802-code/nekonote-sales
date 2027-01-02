@@ -1335,8 +1335,8 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
   const today=ymdLocal(new Date());
   const [target,setTarget]=useState(null);
   const [showRules,setShowRules]=useState(false);
-  const [show,setShow]=useState("all");
-  const jobKind=j=>j.status==="打合せ"||j.status==="予定"?"meet":j.jobType==="stay"?"stay":"job";
+  const [mode,setMode]=useState("month");
+  useEffect(()=>{if(mode==="list")document.getElementById(`cal-${ymdLocal(new Date())}`)?.scrollIntoView({block:"start"});},[mode]);
   const dailyList=buildDaily(daily,y,m);
   // 曜日指定なしの物件：この月の残り回数
   const unplaced=daily.props.filter(p=>daily.plan.rules[p.id]?.type==="f"&&monthHits(daily.plan.rules[p.id],calMonth)&&daily.isActive(p,calMonth))
@@ -1350,10 +1350,32 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
       <button onClick={next} style={{...S.cancelBtn,padding:"4px 14px"}}>＞</button>
     </div>
     <div style={{display:"flex",background:"#f0f0f0",borderRadius:10,padding:3,margin:"0 4px 8px"}}>
-      {[["all","すべて"],["job","単発"],["stay","宿泊"],["daily","日常"],["meet","打合せ"]].map(([k,label])=><button key={k} onClick={()=>setShow(k)} style={{flex:1,border:"none",borderRadius:8,padding:"7px 0",fontSize:12,cursor:"pointer",background:show===k?"#fff":"transparent",color:show===k?"#c0392b":"#777",fontWeight:show===k?700:500}}>{label}</button>)}
+      {[["month","月"],["list","一覧"]].map(([k,label])=><button key={k} onClick={()=>setMode(k)} style={{flex:1,border:"none",borderRadius:8,padding:"7px 0",fontSize:12,cursor:"pointer",background:mode===k?"#fff":"transparent",color:mode===k?"#c0392b":"#777",fontWeight:mode===k?700:500}}>{label}</button>)}
     </div>
-    {(show==="all"||show==="daily")&&unplaced.length>0&&<div style={{fontSize:11,padding:"0 6px 6px",color:"#1e3a8a"}}>未配置：{unplaced.map(x=>`${x.p.name} あと${x.left}回`).join("、")}（日付をタップして追加）</div>}
-    <div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))"}}>
+    {unplaced.length>0&&<div style={{fontSize:11,padding:"0 6px 6px",color:"#1e3a8a"}}>未配置：{unplaced.map(x=>`${x.p.name} あと${x.left}回`).join("、")}（日付をタップして追加）</div>}
+    {mode==="list"&&<div style={{padding:"0 6px"}}>
+      {cells.filter(dt=>dt.getMonth()===m-1).map(dt=>{
+        const key=ymdLocal(dt),isToday=key===today;
+        const dayJobs=jobsByDate[key]||[],dayDaily=dailyList.filter(x=>x.date===key);
+        if(!dayJobs.length&&!dayDaily.length&&!isToday)return null;
+        const bar={borderRadius:6,padding:"9px 10px",marginBottom:6,fontSize:13,fontWeight:700,cursor:"pointer"};
+        return <div key={key} id={`cal-${key}`} style={{display:"flex",gap:8,padding:"10px 0 4px",borderTop:"1px solid #eee",scrollMarginTop:60}}>
+          <div onClick={()=>setTarget({date:key})} style={{width:34,textAlign:"center",flexShrink:0,cursor:"pointer",color:dayColor(dt.getDay())}}>
+            <div style={{fontSize:10}}>{WEEKDAYS[dt.getDay()]}</div>
+            <div style={{fontSize:18,lineHeight:"30px",borderRadius:15,background:isToday?"#e03030":"transparent",color:isToday?"#fff":"inherit"}}>{dt.getDate()}</div>
+          </div>
+          <div style={{flex:1,minWidth:0}}>
+            {dayJobs.map(j=>{const sc=calColor(j);return <div key={j.id} onClick={()=>onClickJob(j)} style={{...bar,background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,textDecoration:j.status==="キャンセル"?"line-through":"none"}}>
+              {GCAL_STAFF_PREFIX[j.staff]??""}{[j.client,j.content].filter(Boolean).join(" ")}
+              {j.startTime&&<div style={{fontSize:11,fontWeight:500}}>{j.startTime}{j.endTime?` – ${j.endTime}`:""}</div>}
+            </div>;})}
+            {dayDaily.map(x=><div key={x.key} onClick={()=>setTarget(x)} style={{...bar,background:x.skip?"#f3f4f6":x.rare?"#7c3aed":"#bfdbfe",color:x.skip?"#9ca3af":x.rare?"#fff":"#1e3a8a",textDecoration:x.skip?"line-through":"none"}}>{GCAL_STAFF_PREFIX[x.staff]??x.staff?.slice(0,1)}{x.name} 日常清掃</div>)}
+            {!dayJobs.length&&!dayDaily.length&&<div style={{fontSize:12,color:"#999",padding:"8px 0"}}>予定なし</div>}
+          </div>
+        </div>;
+      })}
+    </div>}
+    {mode==="month"&&<div style={{display:"grid",gridTemplateColumns:"repeat(7,minmax(0,1fr))"}}>
       {[0,1,2,3,4,5,6].map(w=><div key={w} style={{textAlign:"center",fontSize:10,color:dayColor(w),padding:"3px 0"}}>{WEEKDAYS[w]}</div>)}
       {cells.map(dt=>{
         const key=ymdLocal(dt);
@@ -1363,11 +1385,11 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
           <div style={{textAlign:"center",marginBottom:2}}>
             <span style={{display:"inline-block",minWidth:18,lineHeight:"18px",borderRadius:9,fontSize:11,fontWeight:700,background:isToday?"#e03030":"transparent",color:isToday?"#fff":dayColor(dt.getDay())}}>{dt.getDate()}</span>
           </div>
-          {(jobsByDate[key]||[]).filter(j=>show==="all"||jobKind(j)===show).map(j=>{const sc=calColor(j);return <div key={j.id} onClick={e=>{e.stopPropagation();onClickJob(j);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap",textDecoration:j.status==="キャンセル"?"line-through":"none"}}>{j.client||j.content}</div>;})}
-          {dailyList.filter(x=>x.date===key&&(show==="all"||show==="daily")).map(x=><div key={x.key} onClick={e=>{e.stopPropagation();setTarget(x);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:x.skip?"#f3f4f6":x.rare?"#7c3aed":"#bfdbfe",color:x.skip?"#9ca3af":x.rare?"#fff":"#1e3a8a",textDecoration:x.skip?"line-through":"none",border:"1px solid transparent",borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap"}}>{GCAL_STAFF_PREFIX[x.staff]??x.staff?.slice(0,1)}{x.name}</div>)}
+          {(jobsByDate[key]||[]).map(j=>{const sc=calColor(j);return <div key={j.id} onClick={e=>{e.stopPropagation();onClickJob(j);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap",textDecoration:j.status==="キャンセル"?"line-through":"none"}}>{j.client||j.content}</div>;})}
+          {dailyList.filter(x=>x.date===key).map(x=><div key={x.key} onClick={e=>{e.stopPropagation();setTarget(x);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:x.skip?"#f3f4f6":x.rare?"#7c3aed":"#bfdbfe",color:x.skip?"#9ca3af":x.rare?"#fff":"#1e3a8a",textDecoration:x.skip?"line-through":"none",border:"1px solid transparent",borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap"}}>{GCAL_STAFF_PREFIX[x.staff]??x.staff?.slice(0,1)}{x.name}</div>)}
         </div>;
       })}
-    </div>
+    </div>}
     <div style={{display:"flex",gap:4,flexWrap:"wrap",padding:"8px 4px 0"}}>
       <span style={{background:"#bfdbfe",color:"#1e3a8a",borderRadius:4,padding:"1px 6px",fontSize:9}}>日常清掃</span>
       <span style={{background:"#7c3aed",color:"#fff",borderRadius:4,padding:"1px 6px",fontSize:9}}>日常（回数少）</span>
