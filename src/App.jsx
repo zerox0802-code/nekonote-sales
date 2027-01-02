@@ -164,8 +164,41 @@ const nextMo=ym=>{const [y,m]=ym.split("-").map(Number);return m===12?`${y+1}-01
 const mcKey=(month,pid)=>`${month}-cnt-${pid}`;
 const cdKey=(month,pid,st)=>`${month}-${pid}-${st}`;
 const exKey=(month,pid)=>`${month}-extra-${pid}`;
-const stGet=async k=>{try{return await dbGet(k)||null;}catch{return null;}};
-const stSet=async(k,v)=>{try{await dbSet(k,v);}catch{}};
+// 通信の失敗を画面に出し、読み込みに失敗した間は保存しない（空のデータで上書きしないため）
+let readFailed=false;
+const netBanner=msg=>{
+  let el=document.getElementById("net-banner");
+  if(!el){
+    el=document.createElement("div");el.id="net-banner";
+    el.style.cssText="position:fixed;top:0;left:0;right:0;z-index:5000;background:#b91c1c;color:#fff;font-size:12px;font-weight:700;text-align:center;padding:calc(env(safe-area-inset-top,0px) + 8px) 10px 8px";
+    document.body.appendChild(el);
+  }
+  el.textContent=msg+"　［タップで再読み込み］";
+  el.onclick=()=>window.location.reload();
+};
+const withTimeout=(pr,ms=10000)=>Promise.race([pr,new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),ms))]);
+const CACHE="nk_c_";
+const putCache=(k,v)=>{if(k==="password")return;try{v==null?localStorage.removeItem(CACHE+k):localStorage.setItem(CACHE+k,JSON.stringify(v));}catch{}};
+const getCache=k=>{try{return JSON.parse(localStorage.getItem(CACHE+k));}catch{return null;}};
+const stGet=async k=>{
+  try{
+    if(!navigator.onLine)throw new Error("offline");
+    const v=await withTimeout(dbGet(k))||null;putCache(k,v);return v;
+  }catch{
+    readFailed=true;
+    netBanner("⚠ 通信できません。前回の控えを表示中（保存されません）");
+    return getCache(k);
+  }
+};
+const stSet=async(k,v)=>{
+  if(readFailed){netBanner("⚠ 保存していません。電波のある所で再読み込みしてください");return;}
+  try{
+    if(!navigator.onLine)throw new Error("offline");
+    await withTimeout(dbSet(k,v));putCache(k,v);
+  }catch{netBanner("⚠ 保存を確認できません。再読み込みして内容を確認してください");}
+};
+// 圏外でもアプリが開けるようにする（public/sw.js が必要）
+if(typeof navigator!=="undefined"&&"serviceWorker" in navigator)navigator.serviceWorker.register("/sw.js").catch(()=>{});
 
 // 日常清掃の回数。2027年1月分から、ねこのては「月回数−他の担当の回数」を自動で入れる（手入力した物件はその値）
 function dailyCnt(data,month,pid,st,mc,names){
@@ -227,6 +260,13 @@ const pickLoginThemeIdx=()=>{
   return i;
 };
 
+// 端末に残すのはパスワードそのものではなくハッシュ。パスワードを変えると一致しなくなり再入力になる
+const AUTH_KEY="nekonote_auth";
+const authHash=async v=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(v)))).map(b=>b.toString(16).padStart(2,"0")).join("");
+const readAuth=()=>{try{return localStorage.getItem(AUTH_KEY);}catch{return null;}};
+const rememberAuth=async v=>{try{localStorage.setItem(AUTH_KEY,await authHash(v));}catch{}};
+const forgetAuth=()=>{try{localStorage.removeItem(AUTH_KEY);}catch{}};
+
 function Login({onLogin,password}){
   const [pw,setPw]=useState("");const [err,setErr]=useState(false);const [shake,setShake]=useState(false);
   const [theme]=useState(()=>LOGIN_THEMES[pickLoginThemeIdx()]);
@@ -276,7 +316,15 @@ export default function App(){
   const [newCount,setNewCount]=useState(0);
   const showToast=msg=>{setToast(msg);setTimeout(()=>setToast(""),2500);};
 
-  useEffect(()=>{(async()=>{const pw=await stGet(SK.password);if(pw)setPassword(pw);})();}, []);
+  const [checking,setChecking]=useState(()=>!!readAuth());
+  useEffect(()=>{(async()=>{
+    try{
+      const pw=await stGet(SK.password);if(pw)setPassword(pw);
+      const saved=readAuth();
+      // 通信できない時は、ログイン済みの端末なら閲覧できる
+      if(saved&&(readFailed||saved===await authHash(pw||DEFAULT_PASSWORD)))setAuthed(true);
+    }finally{setChecking(false);}
+  })();}, []);
   useEffect(()=>{
     if(document.getElementById("gcal-gsi-script"))return;
     const s=document.createElement("script");
@@ -314,7 +362,7 @@ export default function App(){
       if(ic)setInvoiceCfg(ic);
       if(iv)setInvoices(iv);
       const pm=await stGet(SK.payments);if(pm)setPayments(pm);
-      const dp=await stGet(SK.dailyPlan);if(dp)setDailyPlan({rules:dp.rules||{},ov:dp.ov||{},extra:dp.extra||[]});
+      const dp=await stGet(SK.dailyPlan);if(dp)setDailyPlan({rules:dp.rules||{},ov:dp.ov||{},extra:dp.extra||[],off:dp.off||[]});
       if(gc)setGcalCfg({...DEFAULT_GCAL_CFG,...gc});
       setLoading(false);
     })();
@@ -334,10 +382,10 @@ export default function App(){
   const saveInvoiceCfg=async v=>{setInvoiceCfg(v);await stSet(SK.invoiceCfg,v);};
   const savePayments=async v=>{setPayments(v);await stSet(SK.payments,v);};
   const saveInvoices=async v=>{setInvoices(v);await stSet(SK.invoices,v);};
-  const [dailyPlan,setDailyPlan]=useState({rules:{},ov:{},extra:[]});
+  const [dailyPlan,setDailyPlan]=useState({rules:{},ov:{},extra:[],off:[]});
   const saveDailyPlan=async v=>{setDailyPlan(v);await stSet(SK.dailyPlan,v);};
   const saveStaff=async v=>{setStaffList(v);await stSet(SK.staff,v);};
-  const savePassword=async v=>{setPassword(v);await stSet(SK.password,v);};
+  const savePassword=async v=>{setPassword(v);await stSet(SK.password,v);await rememberAuth(v);};
   const saveGcalCfg=async v=>{setGcalCfg(v);await stSet(SK.gcalCfg,v);};
 
   const carryOver=async()=>{
@@ -419,7 +467,8 @@ export default function App(){
 
   const monthProps=props.filter(p=>propActive(p,month,cleanData,stNames(staffList)));
 
-  if(!authed)return <Login onLogin={()=>setAuthed(true)} password={password}/>;
+  if(!authed&&checking)return <div style={{padding:40,textAlign:"center",color:"#999"}}>読み込み中…</div>;
+  if(!authed)return <Login onLogin={()=>{rememberAuth(password);setAuthed(true);}} password={password}/>;
 
   const tabs=[
     ["jobs","🗂案件"+(newCount>0?"🆕":"")],
@@ -458,7 +507,7 @@ export default function App(){
         <input type="month" value={month} onChange={e=>setMonth(e.target.value)}
           style={{background:"rgba(255,255,255,0.15)",border:"none",color:"#fff",fontSize:13,fontWeight:700,borderRadius:6,padding:"3px 8px",outline:"none",width:"auto"}}/>
       </div>
-      <button style={S.logoutBtn} onClick={()=>setAuthed(false)}>ログアウト</button>
+      <button style={S.logoutBtn} onClick={()=>{forgetAuth();setAuthed(false);}}>ログアウト</button>
     </div>
     <div style={S.tabs}>
       {curGroup[1].map(k=>{
@@ -1252,7 +1301,35 @@ function buildDaily(daily,y,m){
   return list;
 }
 
-function DailyModal({daily,target,onClose}){
+const OFF_STYLE={background:"#475569",color:"#fff"};
+function OffModal({daily,target,onClose}){
+  const {plan,save}=daily;
+  const fixed=["公文","広田"];
+  const [who,setWho]=useState(target.who?(fixed.includes(target.who)?target.who:"その他"):"");
+  const [other,setOther]=useState(target.who&&!fixed.includes(target.who)?target.who:"");
+  const [from,setFrom]=useState(target.from||target.date);
+  const [to,setTo]=useState(target.to||target.from||target.date);
+  const [note,setNote]=useState(target.note||"");
+  const name=who==="その他"?(other.trim()||"その他"):who;
+  const ok=name&&from&&to&&to>=from;
+  const rest=(plan.off||[]).filter(o=>o.id!==target.id);
+  const done=off=>{save({...plan,off});onClose();};
+  return <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:2000,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+    <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:12,padding:16,width:"100%",maxWidth:340}}>
+      <div style={{fontWeight:700,marginBottom:10}}>🌴 {target.id?"休みを編集":"休みを登録"}</div>
+      <FR label="① だれが"><div style={{display:"flex",gap:6}}>{[...fixed,"その他"].map(n=><button key={n} onClick={()=>setWho(n)} style={{flex:1,padding:"9px 0",borderRadius:8,border:"1px solid #475569",background:who===n?"#475569":"#fff",color:who===n?"#fff":"#475569",fontWeight:700}}>{n}</button>)}</div></FR>
+      {who==="その他"&&<FR label="名前"><input type="text" value={other} onChange={e=>setOther(e.target.value)} placeholder="名前を入力"/></FR>}
+      <FR label="② いつから"><input type="date" value={from} onChange={e=>{setFrom(e.target.value);if(to<e.target.value||to===from)setTo(e.target.value);}}/></FR>
+      <FR label="いつまで（1日だけならそのまま）"><input type="date" value={to} min={from} onChange={e=>setTo(e.target.value)}/></FR>
+      <FR label="メモ（なくてもOK）"><input type="text" value={note} onChange={e=>setNote(e.target.value)} placeholder="午前のみ など"/></FR>
+      <button disabled={!ok} onClick={()=>done([...rest,{id:target.id||`o${Date.now()}`,who:name,from,to,note:note.trim()}])} style={{...S.saveBtn,width:"100%",opacity:ok?1:0.4}}>{target.id?"更新":"登録"}</button>
+      {target.id&&<button style={{...S.cancelBtn,width:"100%",marginTop:8}} onClick={()=>done(rest)}>削除</button>}
+      <button style={{...S.cancelBtn,width:"100%",marginTop:8}} onClick={onClose}>閉じる</button>
+    </div>
+  </div>;
+}
+
+function DailyModal({daily,target,onClose,onOff}){
   const {plan,save,props,staff}=daily;
   const [date,setDate]=useState(target.date);
   const [who,setWho]=useState(target.staff||"ねこのて");
@@ -1270,6 +1347,7 @@ function DailyModal({daily,target,onClose}){
   const reset=()=>{const ov={...plan.ov};delete ov[target.key];done({...plan,ov});};
   return <div onClick={onClose} style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.4)",zIndex:2000,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
     <div onClick={e=>e.stopPropagation()} style={{background:"#fff",borderRadius:12,padding:16,width:"100%",maxWidth:340}}>
+      {!target.key&&<button onClick={onOff} style={{...OFF_STYLE,width:"100%",border:"none",borderRadius:8,padding:"10px 0",fontWeight:700,marginBottom:12}}>🌴 この日の休みを登録</button>}
       <div style={{fontWeight:700,marginBottom:10}}>{target.key?`🧹 ${target.name}`:"🧹 日常清掃を追加"}</div>
       {!target.key&&<FR label="物件"><select value={pid} onChange={e=>setPid(e.target.value)} style={{width:"100%"}}><option value="">選んでください</option>{props.map(p=><option key={p.id} value={String(p.id)}>{p.name}</option>)}</select></FR>}
       <FR label="日付"><input type="date" value={date} onChange={e=>setDate(e.target.value)}/></FR>
@@ -1336,6 +1414,8 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
   const [target,setTarget]=useState(null);
   const [showRules,setShowRules]=useState(false);
   const [mode,setMode]=useState("month");
+  const [offTarget,setOffTarget]=useState(null);
+  const offOn=key=>(daily.plan.off||[]).filter(o=>o.from<=key&&key<=o.to);
   useEffect(()=>{if(mode==="list")document.getElementById(`cal-${ymdLocal(new Date())}`)?.scrollIntoView({block:"start"});},[mode]);
   const dailyList=buildDaily(daily,y,m);
   // 曜日指定なしの物件：この月の残り回数
@@ -1353,11 +1433,13 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
       {[["month","月"],["list","一覧"]].map(([k,label])=><button key={k} onClick={()=>setMode(k)} style={{flex:1,border:"none",borderRadius:8,padding:"7px 0",fontSize:12,cursor:"pointer",background:mode===k?"#fff":"transparent",color:mode===k?"#c0392b":"#777",fontWeight:mode===k?700:500}}>{label}</button>)}
     </div>
     {unplaced.length>0&&<div style={{fontSize:11,padding:"0 6px 6px",color:"#1e3a8a"}}>未配置：{unplaced.map(x=>`${x.p.name} あと${x.left}回`).join("、")}（日付をタップして追加）</div>}
+    <div style={{padding:"0 4px 8px"}}><button onClick={()=>setOffTarget({date:today})} style={{...OFF_STYLE,width:"100%",border:"none",borderRadius:8,padding:"9px 0",fontSize:13,fontWeight:700,cursor:"pointer"}}>🌴 ＋ 休みを登録</button></div>
     {mode==="list"&&<div style={{padding:"0 6px"}}>
       {cells.filter(dt=>dt.getMonth()===m-1).map(dt=>{
         const key=ymdLocal(dt),isToday=key===today;
         const dayJobs=jobsByDate[key]||[],dayDaily=dailyList.filter(x=>x.date===key);
-        if(!dayJobs.length&&!dayDaily.length&&!isToday)return null;
+        const dayOff=offOn(key);
+        if(!dayJobs.length&&!dayDaily.length&&!dayOff.length&&!isToday)return null;
         const bar={borderRadius:6,padding:"9px 10px",marginBottom:6,fontSize:13,fontWeight:700,cursor:"pointer"};
         return <div key={key} id={`cal-${key}`} style={{display:"flex",gap:8,padding:"10px 0 4px",borderTop:"1px solid #eee",scrollMarginTop:60}}>
           <div onClick={()=>setTarget({date:key})} style={{width:34,textAlign:"center",flexShrink:0,cursor:"pointer",color:dayColor(dt.getDay())}}>
@@ -1365,12 +1447,13 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
             <div style={{fontSize:18,lineHeight:"30px",borderRadius:15,background:isToday?"#e03030":"transparent",color:isToday?"#fff":"inherit"}}>{dt.getDate()}</div>
           </div>
           <div style={{flex:1,minWidth:0}}>
+            {dayOff.map(o=><div key={o.id} onClick={()=>setOffTarget(o)} style={{...bar,...OFF_STYLE}}>休み　{o.who}{o.note?`（${o.note}）`:""}</div>)}
             {dayJobs.map(j=>{const sc=calColor(j);return <div key={j.id} onClick={()=>onClickJob(j)} style={{...bar,background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,textDecoration:j.status==="キャンセル"?"line-through":"none"}}>
               {GCAL_STAFF_PREFIX[j.staff]??""}{[j.client,j.content].filter(Boolean).join(" ")}
               {j.startTime&&<div style={{fontSize:11,fontWeight:500}}>{j.startTime}{j.endTime?` – ${j.endTime}`:""}</div>}
             </div>;})}
             {dayDaily.map(x=><div key={x.key} onClick={()=>setTarget(x)} style={{...bar,background:x.skip?"#f3f4f6":x.rare?"#7c3aed":"#bfdbfe",color:x.skip?"#9ca3af":x.rare?"#fff":"#1e3a8a",textDecoration:x.skip?"line-through":"none"}}>{GCAL_STAFF_PREFIX[x.staff]??x.staff?.slice(0,1)}{x.name} 日常清掃</div>)}
-            {!dayJobs.length&&!dayDaily.length&&<div style={{fontSize:12,color:"#999",padding:"8px 0"}}>予定なし</div>}
+            {!dayJobs.length&&!dayDaily.length&&!dayOff.length&&<div style={{fontSize:12,color:"#999",padding:"8px 0"}}>予定なし</div>}
           </div>
         </div>;
       })}
@@ -1385,6 +1468,7 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
           <div style={{textAlign:"center",marginBottom:2}}>
             <span style={{display:"inline-block",minWidth:18,lineHeight:"18px",borderRadius:9,fontSize:11,fontWeight:700,background:isToday?"#e03030":"transparent",color:isToday?"#fff":dayColor(dt.getDay())}}>{dt.getDate()}</span>
           </div>
+          {offOn(key).map(o=><div key={o.id} onClick={e=>{e.stopPropagation();setOffTarget(o);}} style={{...OFF_STYLE,fontSize:9,fontWeight:700,lineHeight:"16px",textAlign:"center",border:"1px solid transparent",borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap"}}>休 {o.who}</div>)}
           {(jobsByDate[key]||[]).map(j=>{const sc=calColor(j);return <div key={j.id} onClick={e=>{e.stopPropagation();onClickJob(j);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap",textDecoration:j.status==="キャンセル"?"line-through":"none"}}>{j.client||j.content}</div>;})}
           {dailyList.filter(x=>x.date===key).map(x=><div key={x.key} onClick={e=>{e.stopPropagation();setTarget(x);}} style={{fontSize:9,fontWeight:700,lineHeight:"16px",letterSpacing:"-0.3px",textAlign:"center",background:x.skip?"#f3f4f6":x.rare?"#7c3aed":"#bfdbfe",color:x.skip?"#9ca3af":x.rare?"#fff":"#1e3a8a",textDecoration:x.skip?"line-through":"none",border:"1px solid transparent",borderRadius:3,marginBottom:2,cursor:"pointer",overflow:"hidden",whiteSpace:"nowrap"}}>{GCAL_STAFF_PREFIX[x.staff]??x.staff?.slice(0,1)}{x.name}</div>)}
         </div>;
@@ -1393,11 +1477,13 @@ function CalendarView({daily,jobs,calMonth,setCalMonth,onClickJob}){
     <div style={{display:"flex",gap:4,flexWrap:"wrap",padding:"8px 4px 0"}}>
       <span style={{background:"#bfdbfe",color:"#1e3a8a",borderRadius:4,padding:"1px 6px",fontSize:9}}>日常清掃</span>
       <span style={{background:"#7c3aed",color:"#fff",borderRadius:4,padding:"1px 6px",fontSize:9}}>日常（回数少）</span>
+      <span style={{...OFF_STYLE,borderRadius:4,padding:"1px 6px",fontSize:9}}>休み</span>
       {CAL_LEGEND.map(([label,j])=>{const sc=calColor(j);return <span key={label} style={{background:sc.bg,color:sc.color,border:`1px ${sc.dashed?"dashed":"solid"} ${sc.border}`,borderRadius:4,padding:"1px 6px",fontSize:9}}>{label}</span>;})}
     </div>
     <button onClick={()=>setShowRules(!showRules)} style={{...S.cancelBtn,width:"100%",marginTop:10}}>⚙ 日常清掃の繰り返し設定{showRules?"を閉じる":""}</button>
     {showRules&&<DailyRules daily={daily}/>}
-    {target&&<DailyModal daily={daily} target={target} onClose={()=>setTarget(null)}/>}
+    {target&&<DailyModal daily={daily} target={target} onClose={()=>setTarget(null)} onOff={()=>{setOffTarget({date:target.date});setTarget(null);}}/>}
+    {offTarget&&<OffModal daily={daily} target={offTarget} onClose={()=>setOffTarget(null)}/>}
   </div>;
 }
 
